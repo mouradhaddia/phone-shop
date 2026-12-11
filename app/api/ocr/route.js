@@ -1,69 +1,118 @@
+import { NextResponse } from 'next/server';
 import { GoogleGenAI, Type } from '@google/genai';
-import { extract15DigitCandidates } from '../../../lib/imei';
 import { verifyAuthRequest } from '../../../lib/auth';
+import { extract15DigitCandidates, isValidImeiLuhn } from '../../../lib/imei';
 
-const DEPRECATED_MODELS = new Set([
-  'gemini-1.5-flash',
-  'gemini-1.5-pro',
-  'gemini-pro',
-  'gemini-2.0-flash',
-  'gemini-2.0-pro',
-  'gemini-2.0-flash-thinking',
-]);
+const DEPRECATED_MODELS = [
+  'gemini-1.5',
+  'gemini-2.0',
+  'gemini-2.5-flash-image',
+];
 
-function getModelCandidates() {
-  const candidates = [];
-  const add = (m) => {
-    const clean = String(m || '').trim();
-    if (!clean || DEPRECATED_MODELS.has(clean)) return;
-    if (!candidates.includes(clean)) candidates.push(clean);
-  };
-
-  add(process.env.GEMINI_MODEL);
-  add('gemini-4-hydrogen');
-  add(process.env.GEMINI_FALLBACK_MODEL);
-  add('gemini-3.5-flash-lite');
-
-  return candidates;
+function isAllowedModel(name) {
+  if (!name) return false;
+  const lower = String(name).trim().toLowerCase();
+  return !DEPRECATED_MODELS.some((dep) => lower.includes(dep));
 }
 
-const STRICT_IMEI_PROMPT = [
-  'You are an optical IMEI and smartphone label reader.',
-  'Inspect this photo of a phone screen (*#06#), phone back sticker, SIM tray, or retail box.',
-  'Rules:',
-  '1. Extract ONLY clearly readable 15-digit IMEI numbers (IMEI, IMEI1, IMEI2).',
-  '2. NEVER guess, invent, or fill in blurry, obscured, or cut-off digits.',
-  '3. If the image is too blurry or low-resolution to read all 15 digits with certainty, set blurry=true and return an empty imeis array.',
-  '4. Extract the phone model name (name) and numeric price (price) ONLY if clearly visible; otherwise use empty string "".',
-].join('\n');
+function getModelCandidates() {
+  const raw = [
+    process.env.GEMINI_MODEL,
+    'gemini-4-hydrogen',
+    process.env.GEMINI_FALLBACK_MODEL,
+    'gemini-3.5-flash-lite',
+  ];
+  const seen = new Set();
+  const list = [];
+  for (const m of raw) {
+    const clean = (m || '').trim();
+    if (!clean || seen.has(clean) || !isAllowedModel(clean)) continue;
+    seen.add(clean);
+    list.push(clean);
+  }
+  return list;
+}
+
+const OCR_PROMPT = `You are inspecting a photograph of a smartphone screen (e.g. *#06# dialer, Settings > About Phone), a phone sticker, or a retail phone box label.
+
+Your task is to extract:
+1. Any visible 15-digit IMEI numbers (IMEI, IMEI1, IMEI2).
+2. The smartphone model name if clearly printed (e.g., "iPhone 15 Pro", "Galaxy S24 Ultra", "Redmi Note 13 Pro").
+3. The price if clearly printed.
+
+CRITICAL RULES:
+- NEVER guess, invent, or autocomplete blurry, obscured, or cut-off digits.
+- Only include an IMEI if all 15 digits are clearly legible.
+- If the image is too blurry, dark, or unreadable to verify all 15 digits with certainty, set "blurry" to true and return an empty "imeis" array.
+- Return digits only (15 digits per IMEI, no spaces or hyphens).`;
+
+const RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    imeis: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'List of clearly legible 15-digit IMEI numbers only.',
+    },
+    blurry: {
+      type: Type.BOOLEAN,
+      description: 'True if the photo is blurry or digits are unreadable.',
+    },
+    name: {
+      type: Type.STRING,
+      description: 'Smartphone model name if clearly visible, else empty string.',
+    },
+    price: {
+      type: Type.STRING,
+      description: 'Price digits if clearly visible, else empty string.',
+    },
+    notes: {
+      type: Type.STRING,
+      description: 'Short diagnostic note.',
+    },
+  },
+  required: ['imeis', 'blurry'],
+};
 
 export async function POST(req) {
-  const authCheck = verifyAuthRequest(req);
-  if (!authCheck.ok) {
-    return Response.json({ error: authCheck.error }, { status: authCheck.status });
+  const auth = verifyAuthRequest(req);
+  if (!auth.ok) {
+    return NextResponse.json(
+      { error: auth.error, unconfigured: Boolean(auth.unconfigured) },
+      { status: auth.status }
+    );
   }
 
-  if (!process.env.GEMINI_API_KEY) {
-    return Response.json(
-      { error: 'GEMINI_API_KEY non configurée côté serveur.' },
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json(
+      { error: 'GEMINI_API_KEY non configuré côté serveur.' },
       { status: 500 }
     );
   }
 
-  let body;
+  let body = {};
   try {
     body = await req.json();
   } catch {
-    return Response.json({ error: 'Requête JSON invalide.' }, { status: 400 });
+    return NextResponse.json({ error: 'Requête JSON invalide.' }, { status: 400 });
   }
 
-  const { img, mimeType } = body || {};
-  if (!img) {
-    return Response.json({ error: 'Aucune image reçue.' }, { status: 400 });
+  const rawImg = String(body.img || '').trim();
+  if (!rawImg) {
+    return NextResponse.json({ error: 'Aucune image fournie.' }, { status: 400 });
+  }
+
+  let mimeType = 'image/jpeg';
+  let base64Data = rawImg;
+  const dataUrlMatch = rawImg.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (dataUrlMatch) {
+    mimeType = dataUrlMatch[1];
+    base64Data = dataUrlMatch[2];
   }
 
   const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
+    apiKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -72,150 +121,87 @@ export async function POST(req) {
   });
 
   const models = getModelCandidates();
-  let response = null;
-  let modelUsed = '';
   let lastError = null;
 
   for (const model of models) {
     try {
-      response = await ai.models.generateContent({
+      const response = await ai.models.generateContent({
         model,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: mimeType || 'image/jpeg',
-                data: img,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Data,
+                },
               },
-            },
-            { text: STRICT_IMEI_PROMPT },
-          ],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              imeis: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'All clearly readable 15-digit IMEI numbers (IMEI1, IMEI2). Empty if blurry.',
-              },
-              imei: {
-                type: Type.STRING,
-                description: 'Primary 15-digit IMEI if clearly readable, otherwise empty string.',
-              },
-              name: {
-                type: Type.STRING,
-                description: 'Smartphone model name if clearly visible, otherwise empty string.',
-              },
-              price: {
-                type: Type.STRING,
-                description: 'Numeric price if clearly visible, otherwise empty string.',
-              },
-              blurry: {
-                type: Type.BOOLEAN,
-                description: 'True if IMEI digits are blurry, obscured, or unreadable.',
-              },
-            },
-            required: ['imeis', 'imei', 'name', 'price', 'blurry'],
+              { text: OCR_PROMPT },
+            ],
           },
+        ],
+        config: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: RESPONSE_SCHEMA,
         },
       });
-      modelUsed = model;
-      break;
+
+      const text = response?.text || '';
+      let parsed = {};
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { imeis: [], blurry: false };
+      }
+
+      const candidates = extract15DigitCandidates(
+        `${text} ${parsed.notes || ''}`,
+        parsed.imeis || []
+      );
+      const primary = candidates[0] || null;
+
+      let status = 'none';
+      let message = 'Aucun IMEI à 15 chiffres détecté. Réessayez ou saisissez manuellement.';
+
+      if (primary) {
+        if (isValidImeiLuhn(primary.value)) {
+          status = 'valid';
+          message =
+            candidates.length > 1
+              ? `${candidates.length} IMEI détectés (Luhn OK) : ${primary.value}`
+              : `IMEI validé (Luhn OK) : ${primary.value}`;
+        } else {
+          status = 'unverified_luhn';
+          message = `IMEI extrait (${primary.value}) mais contrôle Luhn non vérifié. Vérifiez les chiffres.`;
+        }
+      } else if (parsed.blurry) {
+        status = 'blurry';
+        message = 'Photo floue ou illisible : aucun chiffre deviné. Reprenez une photo nette.';
+      }
+
+      return NextResponse.json({
+        imei: primary ? primary.value : '',
+        imeis: candidates,
+        name: String(parsed.name || '').trim(),
+        price: String(parsed.price || '').replace(/[^\d.,]/g, '').trim(),
+        blurry: Boolean(parsed.blurry),
+        status,
+        message,
+        model,
+      });
     } catch (err) {
       lastError = err;
-      const msg = String(err?.message || err);
-      const status = err?.status || err?.code;
-      // Do not retry on invalid API key or auth errors
-      if (
-        status === 400 ||
-        status === 401 ||
-        status === 403 ||
-        /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)
-      ) {
-        return Response.json(
-          { error: 'Clé GEMINI_API_KEY invalide ou non autorisée. Vérifiez Settings > Secrets.' },
-          { status: 403 }
-        );
-      }
-      // Try next fallback model on 404/429/5xx
     }
   }
 
-  if (!response) {
-    const errMsg = String(lastError?.message || lastError || 'Erreur Gemini Vision');
-    const isQuota = lastError?.status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(errMsg);
-    return Response.json(
-      {
-        error: isQuota
-          ? 'Quota Gemini dépassé (429). Réessayez dans un instant ou utilisez un modèle/clé avec quota.'
-          : `Erreur Gemini Vision : ${errMsg}`,
-      },
-      { status: isQuota ? 429 : 500 }
-    );
-  }
-
-  try {
-    const rawText = (response.text ?? '{}').trim();
-    const cleanedJson = rawText.replace(/^```json\s*|\s*```$/g, '').trim();
-    const parsed = JSON.parse(cleanedJson || '{}');
-
-    const candidates = extract15DigitCandidates([
-      ...(Array.isArray(parsed.imeis) ? parsed.imeis : []),
-      parsed.imei,
-      rawText,
-    ]);
-
-    const primary = candidates[0] || null;
-    const isBlurry = Boolean(parsed.blurry) && !primary;
-
-    let status = 'not_found';
-    let message =
-      'Aucun IMEI à 15 chiffres détecté. Cadrez nettement l’étiquette ou l’écran *#06#, ou saisissez-le manuellement.';
-
-    if (primary) {
-      if (primary.luhnValid) {
-        status = 'valid';
-        message = `IMEI validé (Luhn) : ${primary.value}`;
-      } else {
-        status = 'unverified_luhn';
-        message = `IMEI extrait (${primary.value}), mais contrôle Luhn non vérifié — vérifiez les chiffres avant d’ajouter.`;
-      }
-    } else if (isBlurry) {
-      status = 'blurry';
-      message =
-        'Photo floue ou chiffres illisibles. Reprenez une photo plus nette (sans reflets) ou saisissez l’IMEI manuellement.';
-    }
-
-    return Response.json({
-      imei: primary ? primary.value : '',
-      luhnValid: primary ? primary.luhnValid : false,
-      imeis: candidates,
-      name: String(parsed.name || '').trim(),
-      price:
-        parsed.price !== undefined && parsed.price !== null
-          ? String(parsed.price).trim()
-          : '',
-      blurry: isBlurry,
-      status,
-      message,
-      modelUsed,
-    });
-  } catch {
-    return Response.json(
-      {
-        imei: '',
-        luhnValid: false,
-        imeis: [],
-        name: '',
-        price: '',
-        blurry: false,
-        status: 'not_found',
-        message: 'Réponse illisible de Gemini Vision. Réessayez ou saisissez l’IMEI manuellement.',
-      },
-      { status: 200 }
-    );
-  }
+  return NextResponse.json(
+    {
+      error:
+        lastError?.message ||
+        'Impossible de contacter Gemini Vision. Vérifiez GEMINI_API_KEY ou réessayez.',
+    },
+    { status: 502 }
+  );
 }

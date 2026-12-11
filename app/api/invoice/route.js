@@ -1,222 +1,321 @@
-import { google } from 'googleapis';
-import { createClient } from '@supabase/supabase-js';
 import { Readable } from 'stream';
-import { buildInvoiceNames, getTodayDateString } from '../../../lib/invoiceName';
+import { NextResponse } from 'next/server';
+import { createClient } from '@supabase/supabase-js';
+import { google } from 'googleapis';
 import { verifyAuthRequest } from '../../../lib/auth';
+import { buildInvoiceNames, getTodayDateString } from '../../../lib/invoiceName';
 
-export const maxDuration = 60;
+function getSupabase() {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  return createClient(url, key, { auth: { persistSession: false } });
+}
+
+function getGoogleAuth() {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
+  if (!clientId || !clientSecret || !refreshToken) return null;
+  const oauth2 = new google.auth.OAuth2(clientId, clientSecret);
+  oauth2.setCredentials({ refresh_token: refreshToken });
+  return oauth2;
+}
 
 export async function GET(req) {
-  const authCheck = verifyAuthRequest(req);
-  if (!authCheck.ok) {
-    return Response.json(
-      { error: authCheck.error, invoices: [], unconfigured: Boolean(authCheck.unconfigured) },
-      { status: authCheck.status }
+  const auth = verifyAuthRequest(req);
+  if (!auth.ok) {
+    return NextResponse.json(
+      { error: auth.error, unconfigured: Boolean(auth.unconfigured) },
+      { status: auth.status }
     );
   }
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    return Response.json({ invoices: [], error: 'Supabase non configuré' }, { status: 200 });
+
+  const supabase = getSupabase();
+  if (!supabase) {
+    return NextResponse.json(
+      { error: 'Variables SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY non configurées.' },
+      { status: 500 }
+    );
   }
+
   try {
-    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-    const { data, error } = await sb
+    const { data, error } = await supabase
       .from('invoices')
-      .select('id, number, vendor, total, pdf_url, created_at, phones(id, brand, name, price, imei)')
+      .select('*')
       .order('created_at', { ascending: false })
       .limit(200);
-    if (error) throw error;
-    return Response.json({ invoices: data || [] });
-  } catch (e) {
-    return Response.json({ error: String(e.message || e), invoices: [] }, { status: 500 });
+
+    if (error) {
+      return NextResponse.json(
+        { error: error.message || 'Erreur Supabase lors du chargement des archives.' },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({ invoices: data || [] });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err?.message || 'Erreur serveur lors de la lecture des archives.' },
+      { status: 500 }
+    );
   }
 }
 
 export async function POST(req) {
-  const authCheck = verifyAuthRequest(req);
-  if (!authCheck.ok) {
-    return Response.json({ error: authCheck.error }, { status: authCheck.status });
+  const auth = verifyAuthRequest(req);
+  if (!auth.ok) {
+    return NextResponse.json(
+      { error: auth.error, unconfigured: Boolean(auth.unconfigured) },
+      { status: auth.status }
+    );
   }
+
+  let body = {};
   try {
-    const { vendor, items, pdf, dateStr } = await req.json();
-    const names = buildInvoiceNames(vendor, dateStr || getTodayDateString());
-    const total = items.reduce((s, x) => s + (+x.price || 0), 0);
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Corps JSON invalide.' }, { status: 400 });
+  }
 
-    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const vendor = String(body.vendor || '').trim();
+  const items = Array.isArray(body.items) ? body.items : [];
+  const pdfBase64 = String(body.pdf || '').trim();
+  const dateStr = String(body.dateStr || getTodayDateString()).trim();
 
-    // Ensure unique invoice number / sheet title when the same seller has multiple invoices on the same day
-    let number = names.baseCode;
-    const { data: existing } = await sb
+  if (!vendor) {
+    return NextResponse.json({ error: 'Nom du vendeur requis.' }, { status: 400 });
+  }
+  if (items.length === 0) {
+    return NextResponse.json({ error: 'Au moins un téléphone requis.' }, { status: 400 });
+  }
+  if (!pdfBase64) {
+    return NextResponse.json({ error: 'PDF manquant.' }, { status: 400 });
+  }
+
+  const supabase = getSupabase();
+  if (!supabase) {
+    return NextResponse.json(
+      { error: 'Variables SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY non configurées.' },
+      { status: 500 }
+    );
+  }
+
+  const total = items.reduce((sum, item) => sum + (Number(item?.price) || 0), 0);
+
+  // Build clean invoice name and resolve same-day collision with _2, _3...
+  let names = buildInvoiceNames(vendor, dateStr);
+  try {
+    const { data: existing } = await supabase
       .from('invoices')
       .select('number')
-      .like('number', `${names.baseCode}%`);
+      .ilike('number', `${names.baseFilename}%`);
+
     if (existing && existing.length > 0) {
-      const taken = new Set(existing.map((row) => row.number));
-      if (taken.has(number)) {
-        let suffix = 2;
-        while (taken.has(`${names.baseCode}_${suffix}`)) {
-          suffix += 1;
+      const taken = new Set(existing.map((r) => String(r.number || '').toLowerCase()));
+      if (taken.has(names.baseFilename.toLowerCase())) {
+        let counter = 2;
+        while (taken.has(`${names.baseFilename}_${counter}`.toLowerCase())) {
+          counter += 1;
         }
-        number = `${names.baseCode}_${suffix}`;
+        names = buildInvoiceNames(vendor, dateStr, String(counter));
       }
     }
+  } catch {
+    // Non-fatal; proceed with primary name
+  }
 
-    const pdfFilename = `${number}.pdf`;
+  const googleAuth = getGoogleAuth();
+  let driveId = null;
+  let driveLink = null;
 
-    const auth = new google.auth.OAuth2(
-      process.env.GOOGLE_CLIENT_ID,
-      process.env.GOOGLE_CLIENT_SECRET
-    );
-    auth.setCredentials({ refresh_token: process.env.GOOGLE_REFRESH_TOKEN });
+  // 1. Upload PDF to Google Drive
+  if (googleAuth && process.env.DRIVE_FOLDER_ID) {
+    try {
+      const drive = google.drive({ version: 'v3', auth: googleAuth });
+      const pdfBuffer = Buffer.from(pdfBase64, 'base64');
+      const uploadRes = await drive.files.create({
+        requestBody: {
+          name: names.pdfFilename,
+          parents: [process.env.DRIVE_FOLDER_ID],
+          mimeType: 'application/pdf',
+        },
+        media: {
+          mimeType: 'application/pdf',
+          body: Readable.from(pdfBuffer),
+        },
+        fields: 'id, webViewLink',
+        supportsAllDrives: true,
+      });
 
-    const drive = google.drive({ version: 'v3', auth });
-    const up = await drive.files.create({
-      requestBody: {
-        name: pdfFilename,
-        parents: [process.env.DRIVE_FOLDER_ID],
-      },
-      media: {
-        mimeType: 'application/pdf',
-        body: Readable.from(Buffer.from(pdf, 'base64')),
-      },
-      fields: 'id,webViewLink',
-    });
-    await drive.permissions.create({
-      fileId: up.data.id,
-      requestBody: { role: 'reader', type: 'anyone' },
-    });
-    const link = up.data.webViewLink;
+      driveId = uploadRes?.data?.id || null;
+      driveLink = uploadRes?.data?.webViewLink || null;
+    } catch (err) {
+      return NextResponse.json(
+        { error: `Erreur Google Drive : ${err?.message || 'Upload impossible'}` },
+        { status: 500 }
+      );
+    }
+  }
 
-    const { data: inv, error } = await sb
+  // 2. Insert record in Supabase
+  let savedRecord = null;
+  try {
+    const { data: inserted, error: insertError } = await supabase
       .from('invoices')
-      .insert({ number, vendor: names.cleanVendor, total, pdf_url: link })
+      .insert([
+        {
+          number: names.baseFilename,
+          vendor,
+          items,
+          total,
+          drive_id: driveId,
+          drive_link: driveLink,
+        },
+      ])
       .select()
       .single();
-    if (error) throw error;
-    await sb
-      .from('phones')
-      .insert(
-        items.map((x) => ({
-          invoice_id: inv.id,
-          brand: x.brand,
-          name: x.name,
-          price: +x.price || 0,
-          imei: x.imei,
-        }))
+
+    if (insertError) {
+      return NextResponse.json(
+        { error: `Erreur Supabase : ${insertError.message}` },
+        { status: 500 }
       );
-
-    const sh = google.sheets({ version: 'v4', auth });
-    const meta = await sh.spreadsheets.get({
-      spreadsheetId: process.env.SHEET_ID,
-      fields: 'sheets.properties.title',
-    });
-    const existingTabs = new Set(
-      (meta.data.sheets || []).map((s) => s.properties?.title).filter(Boolean)
-    );
-    let sheetTitle = number.slice(0, 100);
-    if (existingTabs.has(sheetTitle)) {
-      let tabIdx = 2;
-      while (existingTabs.has(`${number.slice(0, 95)}_${tabIdx}`)) {
-        tabIdx += 1;
-      }
-      sheetTitle = `${number.slice(0, 95)}_${tabIdx}`;
     }
-
-    await sh.spreadsheets.batchUpdate({
-      spreadsheetId: process.env.SHEET_ID,
-      requestBody: { requests: [{ addSheet: { properties: { title: sheetTitle } } }] },
-    });
-    await sh.spreadsheets.values.update({
-      spreadsheetId: process.env.SHEET_ID,
-      range: `'${sheetTitle}'!A1`,
-      valueInputOption: 'RAW',
-      requestBody: {
-        values: [
-          ['Facture', number, 'Date', names.dateStr],
-          ['Vendeur', names.cleanVendor, 'Total', total],
-          ['Marque', 'Telephone', 'Prix', 'IMEI'],
-          ...items.map((x) => [x.brand, x.name, +x.price || 0, x.imei || '']),
-        ],
-      },
-    });
-
-    return Response.json({ number, filename: pdfFilename, link });
-  } catch (e) {
-    return Response.json({ error: String(e.message || e) }, { status: 500 });
+    savedRecord = inserted;
+  } catch (err) {
+    return NextResponse.json(
+      { error: `Erreur Supabase : ${err?.message || 'Insertion échouée'}` },
+      { status: 500 }
+    );
   }
-}
 
-function extractDriveFileId(url) {
-  if (!url) return null;
-  const str = String(url);
-  const pathMatch = str.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
-  if (pathMatch) return pathMatch[1];
-  const queryMatch = str.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
-  if (queryMatch) return queryMatch[1];
-  return null;
+  // 3. Log rows to Google Sheets (best-effort; do not roll back saved invoice if sheet fails)
+  let sheetWarning = null;
+  if (googleAuth && process.env.SHEET_ID) {
+    try {
+      const sheets = google.sheets({ version: 'v4', auth: googleAuth });
+      const sheetMeta = await sheets.spreadsheets.get({
+        spreadsheetId: process.env.SHEET_ID,
+      });
+      const firstSheetTitle =
+        sheetMeta?.data?.sheets?.[0]?.properties?.title || 'Sheet1';
+
+      const timestamp = new Date().toISOString();
+      const rows = items.map((item) => [
+        timestamp,
+        names.baseFilename,
+        vendor,
+        item.brand || '',
+        item.name || '',
+        Number(item.price) || 0,
+        item.imei || '',
+        total,
+        driveLink || '',
+      ]);
+
+      await sheets.spreadsheets.values.append({
+        spreadsheetId: process.env.SHEET_ID,
+        range: `${firstSheetTitle}!A1`,
+        valueInputOption: 'USER_ENTERED',
+        requestBody: { values: rows },
+      });
+    } catch (err) {
+      sheetWarning = err?.message || 'Google Sheets sync warning';
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    id: savedRecord?.id || null,
+    number: names.baseFilename,
+    filename: names.pdfFilename,
+    title: names.title,
+    link: driveLink,
+    drive_id: driveId,
+    total,
+    sheetWarning,
+  });
 }
 
 export async function DELETE(req) {
-  const authCheck = verifyAuthRequest(req);
-  if (!authCheck.ok) {
-    return Response.json({ error: authCheck.error }, { status: authCheck.status });
-  }
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    return Response.json({ error: 'Supabase non configuré' }, { status: 500 });
+  const auth = verifyAuthRequest(req);
+  if (!auth.ok) {
+    return NextResponse.json(
+      { error: auth.error, unconfigured: Boolean(auth.unconfigured) },
+      { status: auth.status }
+    );
   }
 
-  let id = new URL(req.url).searchParams.get('id');
+  const supabase = getSupabase();
+  if (!supabase) {
+    return NextResponse.json(
+      { error: 'Variables SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY non configurées.' },
+      { status: 500 }
+    );
+  }
+
+  const url = new URL(req.url);
+  let id = url.searchParams.get('id') || '';
+  let driveId = url.searchParams.get('drive_id') || '';
+
   if (!id) {
     try {
       const body = await req.json();
-      id = body?.id;
+      id = String(body.id || '').trim();
+      driveId = String(body.drive_id || driveId || '').trim();
     } catch {
-      // No JSON body
+      // Ignore invalid/empty body
     }
   }
+
   if (!id) {
-    return Response.json({ error: 'Identifiant de facture manquant.' }, { status: 400 });
+    return NextResponse.json({ error: 'Identifiant de facture manquant.' }, { status: 400 });
   }
 
   try {
-    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-
-    const { data: inv, error: fetchError } = await sb
-      .from('invoices')
-      .select('id, number, pdf_url')
-      .eq('id', id)
-      .maybeSingle();
-    if (fetchError) throw fetchError;
-
-    let driveDeleted = false;
-    let driveWarning = '';
-    const fileId = extractDriveFileId(inv?.pdf_url);
-
-    if (
-      fileId &&
-      process.env.GOOGLE_CLIENT_ID &&
-      process.env.GOOGLE_CLIENT_SECRET &&
-      process.env.GOOGLE_REFRESH_TOKEN
-    ) {
-      try {
-        const auth = new google.auth.OAuth2(
-          process.env.GOOGLE_CLIENT_ID,
-          process.env.GOOGLE_CLIENT_SECRET
-        );
-        auth.setCredentials({ refresh_token: process.env.GOOGLE_REFRESH_TOKEN });
-        const drive = google.drive({ version: 'v3', auth });
-        await drive.files.delete({ fileId });
-        driveDeleted = true;
-      } catch (driveErr) {
-        driveWarning = String(driveErr?.message || driveErr);
+    if (!driveId) {
+      const { data: existing } = await supabase
+        .from('invoices')
+        .select('drive_id')
+        .eq('id', id)
+        .maybeSingle();
+      if (existing?.drive_id) {
+        driveId = existing.drive_id;
       }
     }
 
-    const { error: deleteError } = await sb.from('invoices').delete().eq('id', id);
-    if (deleteError) throw deleteError;
+    // Best-effort delete on Google Drive
+    const googleAuth = getGoogleAuth();
+    if (googleAuth && driveId) {
+      try {
+        const drive = google.drive({ version: 'v3', auth: googleAuth });
+        await drive.files.delete({
+          fileId: driveId,
+          supportsAllDrives: true,
+        });
+      } catch {
+        // Ignore if file already removed from Drive
+      }
+    }
 
-    return Response.json({ ok: true, id, driveDeleted, driveWarning });
-  } catch (e) {
-    return Response.json({ error: String(e.message || e) }, { status: 500 });
+    const { error: deleteError } = await supabase
+      .from('invoices')
+      .delete()
+      .eq('id', id);
+
+    if (deleteError) {
+      return NextResponse.json(
+        { error: deleteError.message || 'Erreur lors de la suppression Supabase.' },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err?.message || 'Erreur serveur lors de la suppression.' },
+      { status: 500 }
+    );
   }
 }
-

@@ -400,12 +400,9 @@ export default function Home() {
               <Smartphone className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold tracking-tight text-slate-900">
-                Phone Shop
+              <h1 className="pattaya-regular text-2xl leading-tight text-slate-900">
+                Ayoub Phone
               </h1>
-              <p className="text-xs text-slate-500">
-                Facturation & Scan IMEI
-              </p>
             </div>
           </div>
 
@@ -450,8 +447,8 @@ export default function Home() {
       {/* Top Navigation Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:gap-8 sm:px-6">
-          <span className="shrink-0 whitespace-nowrap text-base font-bold tracking-tight text-slate-900 sm:text-lg">
-            Phone Shop
+          <span className="pattaya-regular shrink-0 whitespace-nowrap text-lg leading-none text-slate-900 sm:text-2xl">
+            Ayoub Phone
           </span>
 
           <nav className="flex items-center gap-1 rounded-xl bg-slate-100 p-1" aria-label="Navigation principale">

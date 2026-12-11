@@ -2,95 +2,68 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
-  Archive,
-  Check,
-  CheckCircle2,
+  Calendar,
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FileText,
   Loader2,
+  Lock,
   Plus,
   RefreshCw,
   Search,
   Share2,
   Trash2,
+  User,
 } from 'lucide-react';
-
-const formatDate = (iso) => {
-  if (!iso) return '—';
-  try {
-    return new Intl.DateTimeFormat('fr-FR', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
-};
 
 export default function ArchiveView({ headers, onUpdatePass, onNewInvoice }) {
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [needsAuthRetry, setNeedsAuthRetry] = useState(false);
+  const [needsAuth, setNeedsAuth] = useState(false);
   const [inlinePass, setInlinePass] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('');
-  const [query, setQuery] = useState('');
+
+  const [search, setSearch] = useState('');
   const [expandedId, setExpandedId] = useState(null);
-  const [copiedId, setCopiedId] = useState(null);
-  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
 
-  const buildRequestHeaders = useCallback(() => {
-    const fallbackPass =
-      typeof window !== 'undefined' ? localStorage.getItem('pass') || '' : '';
-    const xPass = headers?.['x-pass'] || fallbackPass;
-    return {
-      'Content-Type': 'application/json',
-      ...(xPass ? { 'x-pass': xPass } : {}),
-    };
-  }, [headers]);
-
-  const loadInvoices = useCallback(async () => {
+  const loadArchive = useCallback(async () => {
     setLoading(true);
     setError('');
-    setNeedsAuthRetry(false);
+    setNeedsAuth(false);
     try {
       const res = await fetch('/api/invoice', {
         method: 'GET',
-        headers: buildRequestHeaders(),
+        headers,
         credentials: 'include',
+        cache: 'no-store',
       });
-      const data = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.status === 401) {
-        setNeedsAuthRetry(true);
-        setError(data.error || 'Authentification requise pour charger les archives.');
-        setInvoices([]);
+        setNeedsAuth(true);
+        setError(json.error || 'Session expirée. Saisissez le mot de passe pour charger les archives.');
         return;
       }
-      if (!res.ok) {
-        setError(data.error || 'Impossible de charger les archives.');
-        setInvoices([]);
+      if (!res.ok || json.error) {
+        setError(json.error || 'Impossible de charger les factures archivées.');
         return;
       }
-      if (data.error && (!data.invoices || data.invoices.length === 0)) {
-        setError(data.error);
-      }
-      setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
+      setInvoices(Array.isArray(json.invoices) ? json.invoices : []);
     } catch {
       setError('Erreur réseau lors du chargement des archives.');
     } finally {
       setLoading(false);
     }
-  }, [buildRequestHeaders]);
+  }, [headers]);
 
   useEffect(() => {
-    loadInvoices();
-  }, [loadInvoices]);
+    loadArchive();
+  }, [loadArchive]);
 
-  const handleInlineAuthSubmit = async (e) => {
+  const handleInlineUnlock = async (e) => {
     e.preventDefault();
     setAuthBusy(true);
     setError('');
@@ -101,125 +74,88 @@ export default function ArchiveView({ headers, onUpdatePass, onNewInvoice }) {
         credentials: 'include',
         body: JSON.stringify({ password: inlinePass }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || 'Mot de passe incorrect.');
         return;
       }
       onUpdatePass?.(inlinePass);
       setInlinePass('');
-      setNeedsAuthRetry(false);
-      await loadInvoices();
+      setNeedsAuth(false);
     } catch {
-      setError('Erreur réseau lors de la vérification du mot de passe.');
+      setError('Erreur réseau lors de la vérification.');
     } finally {
       setAuthBusy(false);
     }
   };
 
-  useEffect(() => {
-    if (!confirmTarget) return;
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !deletingId) {
-        setConfirmTarget(null);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [confirmTarget, deletingId]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return invoices;
-    return invoices.filter((inv) => {
-      const vendorMatch = (inv.vendor || '').toLowerCase().includes(q);
-      const numberMatch = (inv.number || '').toLowerCase().includes(q);
-      const phoneMatch = (inv.phones || []).some(
-        (p) =>
-          (p.name || '').toLowerCase().includes(q) ||
-          (p.imei || '').toLowerCase().includes(q)
-      );
-      return vendorMatch || numberMatch || phoneMatch;
-    });
-  }, [invoices, query]);
-
-  const handleShareLink = async (inv) => {
-    if (!inv.pdf_url) return;
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: `Facture ${inv.number} - ${inv.vendor}`,
-          text: `Facture ${inv.number} (${inv.vendor})`,
-          url: inv.pdf_url,
-        });
-        return;
-      } catch {
-        // Fallback to clipboard copy below
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(inv.pdf_url);
-      setCopiedId(inv.id);
-      setTimeout(() => setCopiedId((prev) => (prev === inv.id ? null : prev)), 2000);
-    } catch {
-      // Clipboard blocked
-    }
-  };
-
-  const handleDeleteConfirmed = async () => {
-    if (!confirmTarget) return;
-    const target = confirmTarget;
-    setDeletingId(target.id);
+  const handleDelete = async (inv) => {
+    setDeletingId(inv.id);
     setError('');
-    setStatusMsg('');
-
     try {
-      const res = await fetch('/api/invoice', {
+      const res = await fetch(`/api/invoice?id=${encodeURIComponent(inv.id)}`, {
         method: 'DELETE',
-        headers: buildRequestHeaders(),
+        headers,
         credentials: 'include',
-        body: JSON.stringify({ id: target.id }),
+        body: JSON.stringify({ id: inv.id, drive_id: inv.drive_id || '' }),
       });
-      const data = await res.json();
-      if (res.status === 401) {
-        setConfirmTarget(null);
-        setNeedsAuthRetry(true);
-        setError(data.error || 'Authentification requise pour supprimer cette facture.');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        setError(json.error || 'Échec de la suppression.');
         return;
       }
-      if (!res.ok || data.error) {
-        setError(data.error || 'Impossible de supprimer cette facture.');
-        setConfirmTarget(null);
-        return;
-      }
-
-      setInvoices((prev) => prev.filter((item) => item.id !== target.id));
-      if (expandedId === target.id) setExpandedId(null);
-      setConfirmTarget(null);
-
-      if (data.driveDeleted) {
-        setStatusMsg(`Facture ${target.number} supprimée de Supabase et Google Drive.`);
-      } else {
-        setStatusMsg(`Facture ${target.number} supprimée de Supabase.`);
-      }
+      setInvoices((prev) => prev.filter((item) => item.id !== inv.id));
+      setConfirmDelete(null);
     } catch {
       setError('Erreur réseau lors de la suppression.');
-      setConfirmTarget(null);
     } finally {
       setDeletingId(null);
     }
   };
 
+  const handleShareArchiveItem = async (inv) => {
+    const title = inv.number || 'Facture';
+    if (navigator.share && inv.drive_link) {
+      try {
+        await navigator.share({
+          title,
+          text: `${title} - ${inv.vendor || ''}`,
+          url: inv.drive_link,
+        });
+        return;
+      } catch {
+        // Ignore user cancel
+      }
+    }
+    if (inv.drive_link && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(inv.drive_link).catch(() => {});
+      setError('');
+    }
+  };
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return invoices;
+    return invoices.filter((inv) => {
+      const itemsText = Array.isArray(inv.items)
+        ? inv.items.map((x) => `${x.name || ''} ${x.imei || ''}`).join(' ')
+        : '';
+      return `${inv.number || ''} ${inv.vendor || ''} ${itemsText}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [invoices, search]);
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+      {/* Header & Search */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div>
-          <h1 className="text-base font-semibold text-slate-900">
+          <h2 className="text-base font-semibold text-slate-900">
             Archives des factures
-          </h1>
-          <p className="text-xs text-slate-500 tabular-nums">
-            {filtered.length} facture{filtered.length > 1 ? 's' : ''} enregistrée
-            {filtered.length > 1 ? 's' : ''} dans Supabase
+          </h2>
+          <p className="text-xs text-slate-500">
+            {invoices.length} facture{invoices.length > 1 ? 's' : ''} enregistrée{invoices.length > 1 ? 's' : ''}
           </p>
         </div>
 
@@ -228,18 +164,18 @@ export default function ArchiveView({ headers, onUpdatePass, onNewInvoice }) {
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher vendeur, N°, modèle ou IMEI..."
-              className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              placeholder="Rechercher vendeur, facture, IMEI..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
             />
           </div>
           <button
             type="button"
-            onClick={loadInvoices}
+            onClick={loadArchive}
             disabled={loading}
-            className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
-            title="Actualiser les archives"
+            className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            title="Actualiser"
             aria-label="Actualiser les archives"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -247,303 +183,226 @@ export default function ArchiveView({ headers, onUpdatePass, onNewInvoice }) {
         </div>
       </div>
 
-      {statusMsg && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-            <span>{statusMsg}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusMsg('')}
-            className="shrink-0 text-xs font-semibold underline opacity-80 hover:opacity-100"
-          >
-            Fermer
-          </button>
-        </div>
-      )}
-
+      {/* Inline Error / Re-auth Banner (Never logs user out) */}
       {error && (
-        <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <div className="space-y-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{error}</span>
             <button
               type="button"
-              onClick={loadInvoices}
-              disabled={loading}
-              className="min-h-[34px] rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              onClick={loadArchive}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1 text-xs font-semibold text-red-800 hover:bg-red-100"
             >
-              Réessayer
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Réessayer</span>
             </button>
           </div>
-          {needsAuthRetry && (
-            <form onSubmit={handleInlineAuthSubmit} className="flex flex-col gap-2 sm:flex-row">
+
+          {needsAuth && (
+            <form onSubmit={handleInlineUnlock} className="flex flex-wrap gap-2">
               <input
                 type="password"
+                placeholder="Mot de passe boutique"
                 value={inlinePass}
                 onChange={(e) => setInlinePass(e.target.value)}
-                placeholder="Saisir APP_PASSWORD pour déverrouiller les archives"
-                className="min-h-[40px] flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                className="min-h-[40px] flex-1 rounded-xl border border-red-200 bg-white px-3 text-sm text-slate-900 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={authBusy}
-                className="min-h-[40px] rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
               >
-                {authBusy ? 'Vérification...' : 'Valider'}
+                <Lock className="h-3.5 w-3.5" />
+                <span>{authBusy ? 'Vérification...' : 'Déverrouiller'}</span>
               </button>
             </form>
           )}
         </div>
       )}
 
+      {/* List */}
       {loading ? (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          <div className="divide-y divide-slate-100">
-            {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="flex items-center justify-between p-4">
-                <div className="space-y-2">
-                  <div className="h-4 w-40 animate-pulse rounded bg-slate-200" />
-                  <div className="h-3 w-28 animate-pulse rounded bg-slate-100" />
-                </div>
-                <div className="h-8 w-24 animate-pulse rounded-lg bg-slate-100" />
-              </div>
-            ))}
-          </div>
+        <div className="flex min-h-[200px] items-center justify-center rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          <span>Chargement des factures...</span>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100 text-slate-500">
-            <Archive className="h-6 w-6" />
-          </div>
-          <h2 className="text-sm font-semibold text-slate-900">
-            {query ? 'Aucun résultat trouvé' : 'Aucune facture archivée'}
-          </h2>
-          <p className="mt-1 max-w-sm text-xs text-slate-500">
-            {query
-              ? 'Essayez avec un autre nom de vendeur, numéro de bon ou IMEI.'
-              : 'Créez et enregistrez votre premier bon pour le retrouver ici.'}
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white p-10 text-center">
+          <FileText className="h-8 w-8 text-slate-300" />
+          <p className="text-sm text-slate-600">
+            {search ? 'Aucune facture ne correspond à votre recherche.' : 'Aucune facture archivée pour le moment.'}
           </p>
-          {!query && (
-            <button
-              type="button"
-              onClick={onNewInvoice}
-              className="mt-4 flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Créer un bon</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onNewInvoice}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Créer un bon</span>
+          </button>
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          {/* Desktop table header */}
-          <div className="hidden border-b border-slate-200 bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-600 md:grid md:grid-cols-12 md:gap-4">
-            <div className="col-span-4">Nom du vendeur</div>
-            <div className="col-span-3">Date de création</div>
-            <div className="col-span-2 text-right">Total</div>
-            <div className="col-span-3 text-right">Actions</div>
-          </div>
+        <div className="space-y-3">
+          {filtered.map((inv) => {
+            const isExpanded = expandedId === inv.id;
+            const items = Array.isArray(inv.items) ? inv.items : [];
+            const createdLabel = inv.created_at
+              ? new Date(inv.created_at).toLocaleDateString('fr-FR', {
+                  year: 'numeric',
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : 'Date inconnue';
 
-          <div className="divide-y divide-slate-100">
-            {filtered.map((inv) => {
-              const phones = inv.phones || [];
-              const expanded = expandedId === inv.id;
-
-              return (
-                <div key={inv.id} className="transition-colors hover:bg-slate-50/60">
-                  <div className="flex flex-col gap-3 p-4 md:grid md:grid-cols-12 md:items-center md:gap-4">
-                    {/* Seller Name + Invoice number */}
-                    <div className="min-w-0 md:col-span-4">
-                      <div className="truncate text-sm font-semibold text-slate-900">
-                        {inv.vendor || 'Vendeur inconnu'}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                        <span className="font-mono-tabular font-medium text-slate-700">
-                          {inv.number}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">
-                          {phones.length} téléphone{phones.length > 1 ? 's' : ''}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Creation Date */}
-                    <div className="text-xs text-slate-600 tabular-nums md:col-span-3 md:text-sm">
-                      <span className="mr-1.5 font-medium text-slate-400 md:hidden">
-                        Date :
+            return (
+              <div
+                key={inv.id || inv.number}
+                className="overflow-hidden rounded-2xl border border-slate-200 bg-white"
+              >
+                <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-tabular truncate text-sm font-semibold text-slate-900">
+                        {inv.number || 'Facture'}
                       </span>
-                      {formatDate(inv.created_at)}
-                    </div>
-
-                    {/* Total */}
-                    <div className="flex items-center justify-between md:col-span-2 md:justify-end">
-                      <span className="text-xs font-medium text-slate-400 md:hidden">
-                        Total :
-                      </span>
-                      <span className="font-mono-tabular text-sm font-semibold text-slate-900">
-                        {Number(inv.total || 0).toLocaleString('fr-FR')}
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 tabular-nums">
+                        {items.length} appareil{items.length > 1 ? 's' : ''}
                       </span>
                     </div>
-
-                    {/* Actions */}
-                    <div className="flex flex-wrap items-center justify-end gap-1.5 md:col-span-3">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedId(expanded ? null : inv.id)}
-                        className="flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-                      >
-                        <span>Détails</span>
-                        {expanded ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-
-                      {inv.pdf_url && (
-                        <>
-                          <a
-                            href={inv.pdf_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex min-h-[38px] items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                            <span>PDF</span>
-                          </a>
-
-                          <button
-                            type="button"
-                            onClick={() => handleShareLink(inv)}
-                            className="flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-                            title="Partager ou copier le lien"
-                            aria-label="Partager"
-                          >
-                            {copiedId === inv.id ? (
-                              <>
-                                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                <span className="text-emerald-700">Copié</span>
-                              </>
-                            ) : (
-                              <>
-                                <Share2 className="h-3.5 w-3.5" />
-                                <span className="sr-only sm:not-sr-only">Partager</span>
-                              </>
-                            )}
-                          </button>
-                        </>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setConfirmTarget(inv)}
-                        className="flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 hover:text-red-700"
-                        title="Supprimer cette facture"
-                        aria-label={`Supprimer ${inv.number}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span className="sr-only lg:not-sr-only">Supprimer</span>
-                      </button>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1">
+                        <User className="h-3.5 w-3.5" />
+                        <span>{inv.vendor || 'Vendeur'}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5" />
+                        <span>{createdLabel}</span>
+                      </span>
                     </div>
                   </div>
 
-                  {expanded && (
-                    <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">
-                      {phones.length > 0 ? (
-                        <div className="overflow-x-auto">
-                          <table className="w-full table-fixed text-left text-xs">
-                            <thead>
-                              <tr className="border-b border-slate-200 text-slate-500">
-                                <th className="w-[46%] pb-2 pr-2 font-semibold">Nom</th>
-                                <th className="w-[22%] pb-2 pr-2 text-right font-semibold">
-                                  Prix
-                                </th>
-                                <th className="w-[32%] pb-2 pl-2 font-semibold">IMEI</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200/70">
-                              {phones.map((p) => (
-                                <tr key={p.id}>
-                                  <td className="py-2 pr-2 font-medium text-slate-800">
-                                    {p.name}
-                                  </td>
-                                  <td className="font-mono-tabular py-2 pr-2 text-right text-slate-700">
-                                    {Number(p.price || 0).toLocaleString('fr-FR')}
-                                  </td>
-                                  <td className="font-mono-tabular break-all py-2 pl-2 text-slate-600">
-                                    {p.imei || '—'}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ) : (
-                        <p className="text-xs text-slate-500">
-                          Aucun détail d’appareil disponible pour cette facture.
-                        </p>
-                      )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+                    <div className="font-mono-tabular mr-2 text-base font-bold text-slate-900">
+                      {(Number(inv.total) || 0).toLocaleString('fr-FR')}
                     </div>
-                  )}
+
+                    {inv.drive_link && (
+                      <>
+                        <a
+                          href={inv.drive_link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>PDF Drive</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleShareArchiveItem(inv)}
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          title="Partager"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExpanded ? null : inv.id)}
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <span>Détails</span>
+                      {isExpanded ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(inv)}
+                      disabled={deletingId === inv.id}
+                      className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-50"
+                      title="Supprimer cette facture"
+                      aria-label={`Supprimer ${inv.number}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
-              );
-            })}
-          </div>
+
+                {isExpanded && (
+                  <div className="border-t border-slate-100 bg-slate-50/70">
+                    <table className="w-full table-fixed border-collapse text-left text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
+                          <th className="w-[44%] px-4 py-2.5">Nom</th>
+                          <th className="w-[20%] px-2 py-2.5 text-right">Prix</th>
+                          <th className="w-[36%] px-4 py-2.5">IMEI</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {items.map((item, idx) => (
+                          <tr key={`${inv.id}-${idx}`}>
+                            <td className="px-4 py-2.5 font-medium text-slate-800 break-words">
+                              {item.name}
+                            </td>
+                            <td className="font-mono-tabular px-2 py-2.5 text-right text-slate-800">
+                              {(Number(item.price) || 0).toLocaleString('fr-FR')}
+                            </td>
+                            <td className="font-mono-tabular px-4 py-2.5 text-slate-600 break-all">
+                              {item.imei || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Confirmation modal to prevent accidental deletion taps on mobile */}
-      {confirmTarget && (
+      {/* Delete Confirmation Modal */}
+      {confirmDelete && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-label="Confirmer la suppression"
         >
-          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
-            <div className="mb-3 flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Supprimer la facture ?
-                </h2>
-                <p className="truncate text-xs text-slate-500">
-                  {confirmTarget.vendor || 'Vendeur'} ·{' '}
-                  <span className="font-mono-tabular">{confirmTarget.number}</span>
-                </p>
-              </div>
-            </div>
-
-            <p className="text-xs leading-relaxed text-slate-600">
-              Cette action supprimera définitivement l’enregistrement de Supabase
-              {confirmTarget.pdf_url ? ' et tentera de supprimer le fichier PDF associé sur Google Drive' : ''}.
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+            <h3 className="text-base font-semibold text-slate-900">
+              Supprimer cette facture ?
+            </h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              La facture <span className="font-mono-tabular font-semibold">{confirmDelete.number}</span> sera supprimée de Supabase et de Google Drive (si liée).
             </p>
-
-            <div className="mt-5 grid grid-cols-2 gap-2.5">
+            <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setConfirmTarget(null)}
-                disabled={Boolean(deletingId)}
-                className="flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                onClick={() => setConfirmDelete(null)}
+                disabled={deletingId === confirmDelete.id}
+                className="min-h-[40px] rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Annuler
               </button>
               <button
                 type="button"
-                onClick={handleDeleteConfirmed}
-                disabled={Boolean(deletingId)}
-                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+                onClick={() => handleDelete(confirmDelete)}
+                disabled={deletingId === confirmDelete.id}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
               >
-                {deletingId === confirmTarget.id ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Trash2 className="h-4 w-4" />
+                {deletingId === confirmDelete.id && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 )}
-                <span>{deletingId === confirmTarget.id ? 'Suppression...' : 'Supprimer'}</span>
+                <span>Supprimer</span>
               </button>
             </div>
           </div>

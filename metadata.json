@@ -1,6 +1,6 @@
 {
-  "name": "Phone Shop",
-  "description": "Application de facturation, scan IMEI par caméra et archivage pour boutique de téléphonie.",
+  "name": "Ayoub Phone",
+  "description": "Application de facturation, scan IMEI par caméra et archivage pour Ayoub Phone.",
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]

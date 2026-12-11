@@ -1,216 +1,282 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, Search, Smartphone, X } from 'lucide-react';
-import { BRANDS, CATALOG } from '../../lib/models';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Plus, Search, Smartphone, X } from 'lucide-react';
+import { BRANDS, MODELS, brandOf } from '../../lib/models';
+
+const CUSTOM_MODELS_KEY = 'phone_shop_custom_models';
 
 export default function ModelSelector({ value, onChange }) {
-  const [selectedBrand, setSelectedBrand] = useState('Toutes');
+  const [selectedBrand, setSelectedBrand] = useState('Tous');
+  const [query, setQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const containerRef = useRef(null);
+  const [customModels, setCustomModels] = useState([]);
+  const [customMode, setCustomMode] = useState(false);
 
   useEffect(() => {
-    const handlePointerDown = (e) => {
-      if (containerRef.current && !containerRef.current.contains(e.target)) {
-        setDropdownOpen(false);
-      }
-    };
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setDropdownOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
-
-  const filteredSections = useMemo(() => {
-    const q = value.trim().toLowerCase();
-    const source =
-      selectedBrand === 'Toutes'
-        ? CATALOG
-        : CATALOG.filter((b) => b.brand === selectedBrand);
-
-    const results = [];
-    for (const brandGroup of source) {
-      for (const series of brandGroup.series) {
-        const matched = q
-          ? series.models.filter(
-              (m) =>
-                m.toLowerCase().includes(q) ||
-                brandGroup.brand.toLowerCase().includes(q) ||
-                series.name.toLowerCase().includes(q)
-            )
-          : series.models;
-        if (matched.length > 0) {
-          results.push({
-            brand: brandGroup.brand,
-            series: series.name,
-            models: matched,
-          });
+    try {
+      const raw = localStorage.getItem(CUSTOM_MODELS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setCustomModels(parsed.filter((x) => typeof x === 'string' && x.trim()));
         }
       }
+    } catch {
+      // Ignore storage errors
     }
-    return results;
-  }, [selectedBrand, value]);
+  }, []);
 
-  const totalMatches = useMemo(
-    () => filteredSections.reduce((sum, sec) => sum + sec.models.length, 0),
-    [filteredSections]
-  );
+  const persistCustomModel = (modelName) => {
+    const clean = (modelName || '').trim();
+    if (!clean) return;
+    setCustomModels((prev) => {
+      if (prev.some((m) => m.toLowerCase() === clean.toLowerCase())) return prev;
+      const next = [clean, ...prev].slice(0, 60);
+      try {
+        localStorage.setItem(CUSTOM_MODELS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore quota errors
+      }
+      return next;
+    });
+  };
+
+  const removeCustomModel = (modelName) => {
+    setCustomModels((prev) => {
+      const next = prev.filter((m) => m !== modelName);
+      try {
+        localStorage.setItem(CUSTOM_MODELS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore quota errors
+      }
+      return next;
+    });
+  };
+
+  const allEntries = useMemo(() => {
+    const entries = [];
+    for (const modelName of customModels) {
+      entries.push({ brand: brandOf(modelName), name: modelName, isCustom: true });
+    }
+    for (const brand of BRANDS) {
+      for (const modelName of MODELS[brand]) {
+        entries.push({ brand, name: modelName, isCustom: false });
+      }
+    }
+    return entries;
+  }, [customModels]);
+
+  const filteredModels = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allEntries.filter((entry) => {
+      if (selectedBrand !== 'Tous' && entry.brand !== selectedBrand) return false;
+      if (!q) return true;
+      return (
+        entry.name.toLowerCase().includes(q) ||
+        entry.brand.toLowerCase().includes(q)
+      );
+    });
+  }, [allEntries, selectedBrand, query]);
+
+  const handleSelectModel = (modelName) => {
+    onChange(modelName);
+    setQuery('');
+    setDropdownOpen(false);
+    setCustomMode(false);
+  };
+
+  const handleUseManual = () => {
+    const candidate = (query || value || '').trim();
+    if (candidate) {
+      onChange(candidate);
+      persistCustomModel(candidate);
+    }
+    setDropdownOpen(false);
+    setCustomMode(true);
+  };
 
   return (
-    <div ref={containerRef} className="space-y-2.5">
-      <div className="flex items-center justify-between">
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
         <label className="text-xs font-semibold text-slate-700">
           Marque & Modèle
         </label>
-        <span className="text-xs text-slate-500 tabular-nums">
-          {totalMatches} modèle{totalMatches > 1 ? 's' : ''}
-        </span>
-      </div>
-
-      {/* Horizontal brand filter bar */}
-      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
         <button
           type="button"
           onClick={() => {
-            setSelectedBrand('Toutes');
-            setDropdownOpen(true);
+            setCustomMode((v) => !v);
+            setDropdownOpen(false);
           }}
-          className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-            selectedBrand === 'Toutes'
-              ? 'bg-slate-900 text-white'
-              : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
-          }`}
+          className="text-xs font-medium text-blue-600 hover:text-blue-700"
         >
-          Toutes
+          {customMode ? 'Choisir dans le catalogue' : '+ Saisie manuelle'}
         </button>
-        {BRANDS.map((brand) => (
-          <button
-            key={brand}
-            type="button"
-            onClick={() => {
-              setSelectedBrand(brand);
-              setDropdownOpen(true);
-            }}
-            className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-              selectedBrand === brand
-                ? 'bg-blue-600 text-white'
-                : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
-            }`}
-          >
-            {brand}
-          </button>
-        ))}
       </div>
 
-      {/* Searchable model input + dropdown */}
-      <div className="relative">
-        <div className="relative flex items-center">
-          <Search className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            value={value}
-            onFocus={() => setDropdownOpen(true)}
-            onChange={(e) => {
-              onChange(e.target.value);
-              setDropdownOpen(true);
-            }}
-            placeholder="Rechercher ou saisir un modèle (ex: iPhone 15 Pro, S24...)"
-            className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-16 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-          />
-          <div className="absolute right-1.5 flex items-center gap-0.5">
-            {value && (
+      {/* Horizontal Brand Filter */}
+      {!customMode && (
+        <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
+          {['Tous', ...BRANDS].map((brand) => {
+            const active = selectedBrand === brand;
+            return (
+              <button
+                key={brand}
+                type="button"
+                onClick={() => {
+                  setSelectedBrand(brand);
+                  setDropdownOpen(true);
+                }}
+                className={`min-h-[32px] shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-slate-900 text-white'
+                    : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {brand}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {customMode ? (
+        <div className="space-y-2">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              placeholder="Ex: Vivo X300 Ultra, POCO X8 Pro Max..."
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            />
+            {value.trim() && (
+              <button
+                type="button"
+                onClick={() => persistCustomModel(value.trim())}
+                className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                title="Enregistrer ce modèle dans mes favoris locaux"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Mémoriser</span>
+              </button>
+            )}
+          </div>
+          {value.trim() && (
+            <p className="text-xs text-slate-500">
+              Marque détectée : <span className="font-medium text-slate-700">{brandOf(value)}</span>
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="relative">
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              placeholder={
+                value
+                  ? value
+                  : `Rechercher un modèle (${selectedBrand === 'Tous' ? 'toutes marques' : selectedBrand})...`
+              }
+              value={dropdownOpen ? query : value}
+              onFocus={() => {
+                setDropdownOpen(true);
+                setQuery('');
+              }}
+              onChange={(e) => {
+                setDropdownOpen(true);
+                setQuery(e.target.value);
+                onChange(e.target.value);
+              }}
+              className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            />
+            {(value || dropdownOpen) && (
               <button
                 type="button"
                 onClick={() => {
-                  onChange('');
-                  setDropdownOpen(true);
+                  if (dropdownOpen) {
+                    setDropdownOpen(false);
+                    setQuery('');
+                  } else {
+                    onChange('');
+                  }
                 }}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                aria-label="Effacer le modèle"
+                className="absolute right-2 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Fermer ou effacer"
               >
                 <X className="h-4 w-4" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setDropdownOpen((o) => !o)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Afficher la liste des modèles"
-            >
-              <ChevronDown
-                className={`h-4 w-4 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`}
-              />
-            </button>
           </div>
-        </div>
 
-        {dropdownOpen && (
-          <div className="absolute z-30 mt-1.5 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
-            {filteredSections.length > 0 ? (
-              <div className="divide-y divide-slate-100">
-                {filteredSections.map((section) => (
-                  <div key={`${section.brand}-${section.series}`} className="py-1.5">
-                    <div className="px-3 py-1 text-[11px] font-semibold text-slate-500">
-                      {section.brand} · {section.series}
-                    </div>
-                    {section.models.map((model) => {
-                      const active = value.trim().toLowerCase() === model.toLowerCase();
-                      return (
-                        <button
-                          key={model}
-                          type="button"
-                          onClick={() => {
-                            onChange(model);
-                            setDropdownOpen(false);
-                          }}
-                          className={`flex min-h-[40px] w-full items-center justify-between px-3 py-2 text-left text-sm transition-colors ${
-                            active
-                              ? 'bg-blue-50 font-medium text-blue-700'
-                              : 'text-slate-800 hover:bg-slate-50'
-                          }`}
-                        >
-                          <span className="truncate">{model}</span>
-                          {active && <Check className="h-4 w-4 shrink-0 text-blue-600" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="p-3 text-sm text-slate-600">
-                <div className="flex items-center gap-2 text-slate-500">
-                  <Smartphone className="h-4 w-4 shrink-0" />
-                  <span>Aucun modèle prédéfini trouvé.</span>
+          {dropdownOpen && (
+            <div className="mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
+              {filteredModels.length === 0 ? (
+                <div className="p-3 text-center">
+                  <p className="text-xs text-slate-500">
+                    Aucun modèle trouvé pour « {query || selectedBrand} ».
+                  </p>
+                  {query.trim() && (
+                    <button
+                      type="button"
+                      onClick={handleUseManual}
+                      className="mt-2 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Utiliser & enregistrer « {query.trim()} »</span>
+                    </button>
+                  )}
                 </div>
-                {value.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => setDropdownOpen(false)}
-                    className="mt-2 flex min-h-[40px] w-full items-center justify-center rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800"
-                  >
-                    Utiliser « {value.trim()} »
-                  </button>
-                )}
-              </div>
-            )}
-            <div className="sticky bottom-0 border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-right">
-              <button
-                type="button"
-                onClick={() => setDropdownOpen(false)}
-                className="text-xs font-medium text-slate-600 hover:text-slate-900"
-              >
-                Fermer la liste
-              </button>
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {filteredModels.slice(0, 80).map((entry, idx) => {
+                    const isSelected = value === entry.name;
+                    return (
+                      <li
+                        key={`${entry.brand}-${entry.name}-${idx}`}
+                        className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-slate-50"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectModel(entry.name)}
+                          className="flex min-h-[34px] flex-1 items-center justify-between gap-2 text-left"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Smartphone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <span className="text-sm font-medium text-slate-900">
+                              {entry.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {entry.isCustom && (
+                              <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                                Perso
+                              </span>
+                            )}
+                            <span className="text-xs text-slate-500">{entry.brand}</span>
+                            {isSelected && <Check className="h-3.5 w-3.5 text-blue-600" />}
+                          </div>
+                        </button>
+                        {entry.isCustom && (
+                          <button
+                            type="button"
+                            onClick={() => removeCustomModel(entry.name)}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            title="Retirer des favoris"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
