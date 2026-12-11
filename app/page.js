@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Camera,
@@ -8,6 +8,8 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Image as ImageIcon,
+  Loader2,
   Lock,
   Pencil,
   Plus,
@@ -18,8 +20,9 @@ import {
   User,
 } from 'lucide-react';
 import { brandOf } from '../lib/models';
+import { buildInvoiceNames, getTodayDateString, sanitizeForPdfText } from '../lib/invoiceName';
 import ModelSelector from './components/ModelSelector';
-import CameraScannerModal from './components/CameraScannerModal';
+import CameraScannerModal, { resizeImageFileToBase64 } from './components/CameraScannerModal';
 import ArchiveView from './components/ArchiveView';
 
 export default function Home() {
@@ -37,7 +40,9 @@ export default function Home() {
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState(null); // { type: 'error' | 'success' | 'info', text: string }
-  const [done, setDone] = useState(null); // { number, link, blob }
+  const [done, setDone] = useState(null); // { number, filename, link, blob }
+
+  const pcPhotoInputRef = useRef(null);
 
   useEffect(() => {
     const savedPass = localStorage.getItem('pass') || '';
@@ -57,6 +62,11 @@ export default function Home() {
   const total = useMemo(
     () => items.reduce((s, x) => s + (+x.price || 0), 0),
     [items]
+  );
+
+  const invoiceNames = useMemo(
+    () => buildInvoiceNames(vendor, getTodayDateString()),
+    [vendor]
   );
 
   const resetDraft = () => {
@@ -102,13 +112,14 @@ export default function Home() {
 
   const handleOcrCapture = async (base64Img) => {
     setOcrBusy(true);
-    setNotice(null);
+    setNotice({ type: 'info', text: 'Analyse Gemini Vision en cours...' });
     try {
       const res = await fetch('/api/ocr', {
         method: 'POST',
         headers,
         body: JSON.stringify({ img: base64Img }),
       });
+      const data = await res.json();
       if (res.status === 401) {
         setNotice({
           type: 'error',
@@ -116,11 +127,17 @@ export default function Home() {
         });
         return;
       }
-      const data = await res.json();
+      if (!res.ok || data.error) {
+        setNotice({
+          type: 'error',
+          text: data.error || 'Échec de l’analyse Gemini Vision. Réessayez ou saisissez l’IMEI manuellement.',
+        });
+        return;
+      }
       if (!data.imei && !data.name && !data.price) {
         setNotice({
           type: 'info',
-          text: 'Aucun IMEI détecté sur la photo. Rapprochez la caméra de l’étiquette et réessayez.',
+          text: 'Aucun IMEI détecté sur cette image. Réessayez avec une photo plus nette ou saisissez l’IMEI manuellement.',
         });
       } else {
         setForm((prev) => ({
@@ -129,27 +146,56 @@ export default function Home() {
           imei: data.imei || prev.imei,
         }));
         if (data.imei) {
-          setNotice({ type: 'success', text: `IMEI extrait : ${data.imei}` });
+          setNotice({ type: 'success', text: `IMEI extrait avec succès : ${data.imei}` });
+        } else {
+          setNotice({
+            type: 'info',
+            text: 'Modèle ou prix détecté, mais aucun IMEI à 15 chiffres trouvé. Complétez l’IMEI manuellement ou réessayez.',
+          });
         }
       }
     } catch {
-      setNotice({ type: 'error', text: 'Erreur lors de la lecture Gemini Vision.' });
+      setNotice({ type: 'error', text: 'Erreur réseau lors de la lecture Gemini Vision.' });
     } finally {
       setOcrBusy(false);
     }
   };
 
-  const makePdf = async () => {
+  const handlePcPhotoSelected = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const base64 = await resizeImageFileToBase64(file);
+      await handleOcrCapture(base64);
+    } catch {
+      setNotice({ type: 'error', text: 'Impossible de charger cette photo.' });
+    }
+  };
+
+  const makePdf = async (customTitle) => {
     const { jsPDF } = await import('jspdf');
     const autoTable = (await import('jspdf-autotable')).default;
     const doc = new jsPDF();
-    doc.text(`Facture - ${vendor || 'Brouillon'}`, 14, 16);
+    const titleText = sanitizeForPdfText(customTitle || invoiceNames.title);
+    const dateLine = sanitizeForPdfText(
+      `Date : ${new Date().toLocaleString('fr-FR')}`
+    );
+
+    doc.setFontSize(15);
+    doc.text(titleText, 14, 16);
     doc.setFontSize(10);
-    doc.text(new Date().toLocaleString('fr-FR'), 14, 22);
+    doc.text(dateLine, 14, 23);
+
     autoTable(doc, {
-      startY: 28,
+      startY: 29,
       head: [['Marque', 'Telephone', 'Prix', 'IMEI']],
-      body: sorted.map((x) => [x.brand, x.name, x.price || '0', x.imei || '-']),
+      body: sorted.map((x) => [
+        sanitizeForPdfText(x.brand),
+        sanitizeForPdfText(x.name),
+        String(x.price || '0'),
+        sanitizeForPdfText(x.imei || '-'),
+      ]),
       foot: [['', 'Total', String(total), '']],
     });
     return doc;
@@ -168,12 +214,19 @@ export default function Home() {
     setSaving(true);
     setNotice(null);
     try {
-      const doc = await makePdf();
+      const todayStr = getTodayDateString();
+      const names = buildInvoiceNames(vendor, todayStr);
+      const doc = await makePdf(names.title);
       const pdf = doc.output('datauristring').split(',')[1];
       const res = await fetch('/api/invoice', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ vendor: vendor.trim(), items: sorted, pdf }),
+        body: JSON.stringify({
+          vendor: vendor.trim(),
+          items: sorted,
+          pdf,
+          dateStr: todayStr,
+        }),
       });
       const json = await res.json();
       if (res.status === 401) {
@@ -184,10 +237,11 @@ export default function Home() {
         setNotice({ type: 'error', text: json.error || 'Échec de l’enregistrement.' });
         return;
       }
-      setDone({ ...json, blob: doc.output('blob') });
+      const filename = json.filename || `${json.number}.pdf`;
+      setDone({ ...json, filename, blob: doc.output('blob') });
       setNotice({
         type: 'success',
-        text: `Facture ${json.number} enregistrée sur Drive, Sheets et Supabase.`,
+        text: `Facture ${filename} enregistrée sur Drive, Sheets et Supabase.`,
       });
     } catch {
       setNotice({ type: 'error', text: 'Erreur réseau lors de l’enregistrement.' });
@@ -216,9 +270,9 @@ export default function Home() {
     setNotice(null);
     try {
       let blob = done?.blob;
-      const filename = `${done?.number || `Bon-${vendor.trim() || 'PhoneShop'}`}.pdf`;
+      const filename = done?.filename || invoiceNames.pdfFilename;
       if (!blob) {
-        const doc = await makePdf();
+        const doc = await makePdf(invoiceNames.title);
         blob = doc.output('blob');
       }
       const file = new File([blob], filename, { type: 'application/pdf' });
@@ -226,8 +280,8 @@ export default function Home() {
       if (navigator.canShare?.({ files: [file] })) {
         await navigator.share({
           files: [file],
-          title: filename,
-          text: done?.link ? `Facture ${done.number} : ${done.link}` : `Bon Phone Shop`,
+          title: filename.replace(/\.pdf$/i, ''),
+          text: done?.link ? `${invoiceNames.title} : ${done.link}` : invoiceNames.title,
         });
         return;
       }
@@ -235,7 +289,7 @@ export default function Home() {
       if (navigator.share && done?.link) {
         await navigator.share({
           title: done.number,
-          text: `Facture ${done.number} (${vendor})`,
+          text: invoiceNames.title,
           url: done.link,
         });
         return;
@@ -245,8 +299,8 @@ export default function Home() {
       setNotice({
         type: 'info',
         text: done?.link
-          ? 'PDF téléchargé. Utilisez le bouton WhatsApp ou Drive ci-dessous pour partager le lien.'
-          : 'PDF téléchargé sur votre appareil.',
+          ? `PDF ${filename} téléchargé. Utilisez les liens Drive ou WhatsApp ci-dessous pour partager.`
+          : `PDF ${filename} téléchargé sur votre appareil.`,
       });
     } catch {
       // User cancelled native share sheet or share unavailable
@@ -302,20 +356,18 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Navigation Header (3-zone contract, <=15% mobile height) */}
+      {/* Top Navigation Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:gap-8 sm:px-6">
-          {/* Zone 1: Wordmark */}
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:gap-8 sm:px-6">
           <span className="shrink-0 whitespace-nowrap text-base font-bold tracking-tight text-slate-900 sm:text-lg">
             Phone Shop
           </span>
 
-          {/* Zone 2: Navigation Tabs */}
           <nav className="flex items-center gap-1 rounded-xl bg-slate-100 p-1" aria-label="Navigation principale">
             <button
               type="button"
               onClick={() => setActiveTab('invoice')}
-              className={`flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+              className={`flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 sm:text-sm ${
                 activeTab === 'invoice'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -327,7 +379,7 @@ export default function Home() {
             <button
               type="button"
               onClick={() => setActiveTab('archive')}
-              className={`flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+              className={`flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 sm:text-sm ${
                 activeTab === 'archive'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -338,12 +390,11 @@ export default function Home() {
             </button>
           </nav>
 
-          {/* Zone 3: Primary Action */}
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={resetDraft}
-              className="flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 sm:px-3.5"
+              className="flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 sm:px-3.5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Nouveau bon</span>
@@ -375,6 +426,9 @@ export default function Home() {
           >
             <div className="flex items-center gap-2">
               {notice.type === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />}
+              {ocrBusy && notice.type === 'info' && (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-blue-600" />
+              )}
               <span>{notice.text}</span>
             </div>
             <button
@@ -413,6 +467,11 @@ export default function Home() {
                   }}
                   className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                 />
+                {vendor.trim() && (
+                  <p className="mt-2 truncate text-xs text-slate-500">
+                    Nom du fichier : <span className="font-mono-tabular text-slate-700">{invoiceNames.pdfFilename}</span>
+                  </p>
+                )}
               </div>
 
               {/* Add Phone Card */}
@@ -474,18 +533,41 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* Direct Camera Capture Button (No file upload input) */}
-                <button
-                  type="button"
-                  onClick={() => setCameraOpen(true)}
-                  disabled={ocrBusy}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60"
-                >
-                  <Camera className="h-4 w-4" />
-                  <span>
-                    {ocrBusy ? 'Lecture Gemini Vision en cours...' : 'Scanner IMEI par caméra'}
-                  </span>
-                </button>
+                {/* Primary Live Camera Capture + Secondary PC Photo Test */}
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setCameraOpen(true)}
+                    disabled={ocrBusy}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60"
+                  >
+                    {ocrBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Camera className="h-4 w-4" />
+                    )}
+                    <span>
+                      {ocrBusy ? 'Extraction IMEI en cours...' : 'Scanner IMEI (Caméra)'}
+                    </span>
+                  </button>
+
+                  <input
+                    ref={pcPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePcPhotoSelected}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => pcPhotoInputRef.current?.click()}
+                    disabled={ocrBusy}
+                    className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Tester avec une photo (PC)</span>
+                  </button>
+                </div>
 
                 <button
                   type="submit"
@@ -505,7 +587,7 @@ export default function Home() {
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5 sm:px-5">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900">
-                      Récapitulatif du bon
+                      {vendor.trim() ? invoiceNames.title : 'Récapitulatif du bon'}
                     </h2>
                     <p className="text-xs text-slate-500">
                       {vendor.trim() ? `Vendeur : ${vendor.trim()}` : 'Vendeur non renseigné'}
@@ -550,7 +632,7 @@ export default function Home() {
                           >
                             {/* Column 1: Nom */}
                             <td className="px-3 py-3 align-middle sm:px-5">
-                              <div className="break-words font-medium text-slate-900 leading-snug">
+                              <div className="break-words font-medium leading-snug text-slate-900">
                                 {item.name}
                               </div>
                               <div className="mt-0.5 text-xs text-slate-500">{item.brand}</div>
@@ -565,7 +647,7 @@ export default function Home() {
 
                             {/* Column 3: IMEI + quick edit/delete */}
                             <td className="px-3 py-3 align-middle sm:px-5">
-                              <div className="flex items-center justify-between gap-1.5">
+                              <div className="flex items-center justify-between gap-1">
                                 <span className="font-mono-tabular min-w-0 flex-1 break-all text-xs text-slate-700 sm:text-sm">
                                   {item.imei || '—'}
                                 </span>
@@ -630,8 +712,12 @@ export default function Home() {
                       disabled={saving || items.length === 0 || !vendor.trim()}
                       className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <Save className="h-4 w-4" />
-                      <span>{saving ? 'Enregistrement...' : 'Enregistrer'}</span>
+                      {saving ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      <span>{saving ? 'Enregistrement...' : 'Save (Enregistrer)'}</span>
                     </button>
 
                     <button
@@ -641,7 +727,7 @@ export default function Home() {
                       className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Share2 className="h-4 w-4" />
-                      <span>{sharing ? 'Préparation...' : 'Partager'}</span>
+                      <span>{sharing ? 'Préparation...' : 'Share (Partager)'}</span>
                     </button>
                   </div>
 
@@ -650,13 +736,13 @@ export default function Home() {
                       <div className="flex items-center gap-2 font-medium">
                         <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
                         <span>
-                          Facture <span className="font-mono-tabular font-semibold">{done.number}</span> créée
+                          Facture <span className="font-mono-tabular font-semibold">{done.filename}</span> créée
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => triggerPdfDownload(done.blob, `${done.number}.pdf`)}
+                          onClick={() => triggerPdfDownload(done.blob, done.filename)}
                           className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 font-medium text-emerald-900 hover:bg-emerald-100"
                         >
                           <Download className="h-3.5 w-3.5" />
@@ -674,7 +760,7 @@ export default function Home() {
                               <span>Ouvrir sur Drive</span>
                             </a>
                             <a
-                              href={`https://wa.me/?text=${encodeURIComponent(done.link)}`}
+                              href={`https://wa.me/?text=${encodeURIComponent(`${done.number} : ${done.link}`)}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 font-medium text-emerald-900 hover:bg-emerald-100"

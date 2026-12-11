@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Camera, RefreshCw, X } from 'lucide-react';
+import { Camera, Image as ImageIcon, RefreshCw, X } from 'lucide-react';
 
-const resizeFileToBase64 = (file) =>
+export const resizeImageFileToBase64 = (file) =>
   new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
@@ -19,7 +19,7 @@ const resizeFileToBase64 = (file) =>
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error('Impossible de lire la photo'));
+      reject(new Error('Impossible de lire l’image sélectionnée.'));
     };
     img.src = url;
   });
@@ -28,6 +28,7 @@ export default function CameraScannerModal({ open, onClose, onCapture }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const nativeInputRef = useRef(null);
+  const pcFileInputRef = useRef(null);
 
   const [facingMode, setFacingMode] = useState('environment');
   const [error, setError] = useState('');
@@ -56,7 +57,7 @@ export default function CameraScannerModal({ open, onClose, onCapture }) {
       stopStream();
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setError('La caméra en direct n’est pas disponible sur ce navigateur.');
+        setError('La caméra en direct n’est pas prise en charge ici. Utilisez la caméra native ou une photo de test.');
         return;
       }
 
@@ -81,7 +82,7 @@ export default function CameraScannerModal({ open, onClose, onCapture }) {
         }
       } catch {
         if (!cancelled) {
-          setError('Accès à la caméra refusé ou indisponible. Utilisez la capture directe ci-dessous.');
+          setError('Caméra en direct indisponible sur cet appareil. Utilisez la caméra native (mobile) ou testez avec une photo (PC).');
         }
       }
     };
@@ -111,17 +112,17 @@ export default function CameraScannerModal({ open, onClose, onCapture }) {
     onClose();
   };
 
-  const handleNativeCapture = async (e) => {
+  const handleFileCapture = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
-      const base64 = await resizeFileToBase64(file);
+      const base64 = await resizeImageFileToBase64(file);
       stopStream();
       onCapture(base64);
       onClose();
     } catch {
-      setError('Impossible de traiter l’image capturée.');
+      setError('Impossible de traiter l’image sélectionnée.');
     }
   };
 
@@ -189,36 +190,53 @@ export default function CameraScannerModal({ open, onClose, onCapture }) {
           )}
         </div>
 
-        <div className="flex flex-col gap-2 border-t border-slate-800 p-4 sm:flex-row">
+        <div className="flex flex-col gap-2 border-t border-slate-800 p-4">
           {!error && (
             <button
               type="button"
               onClick={handleSnap}
               disabled={!ready}
-              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Camera className="h-4 w-4" />
               <span>Capturer et analyser</span>
             </button>
           )}
 
-          <input
-            ref={nativeInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            onChange={handleNativeCapture}
-            className="hidden"
-          />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              ref={nativeInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleFileCapture}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => nativeInputRef.current?.click()}
+              className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 sm:text-sm"
+            >
+              <Camera className="h-4 w-4" />
+              <span>Caméra mobile</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => nativeInputRef.current?.click()}
-            className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700"
-          >
-            <Camera className="h-4 w-4" />
-            <span>Caméra native</span>
-          </button>
+            <input
+              ref={pcFileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileCapture}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => pcFileInputRef.current?.click()}
+              className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 sm:text-sm"
+            >
+              <ImageIcon className="h-4 w-4" />
+              <span>Tester avec une photo (PC)</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

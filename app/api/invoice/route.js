@@ -1,6 +1,7 @@
 import { google } from 'googleapis';
 import { createClient } from '@supabase/supabase-js';
 import { Readable } from 'stream';
+import { buildInvoiceNames, getTodayDateString } from '../../../lib/invoiceName';
 
 export const maxDuration = 60;
 
@@ -30,9 +31,30 @@ export async function POST(req) {
     return Response.json({ error: 'auth' }, { status: 401 });
   }
   try {
-    const { vendor, items, pdf } = await req.json();
-    const number = 'F' + Date.now().toString().slice(-8);
+    const { vendor, items, pdf, dateStr } = await req.json();
+    const names = buildInvoiceNames(vendor, dateStr || getTodayDateString());
     const total = items.reduce((s, x) => s + (+x.price || 0), 0);
+
+    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+    // Ensure unique invoice number / sheet title when the same seller has multiple invoices on the same day
+    let number = names.baseCode;
+    const { data: existing } = await sb
+      .from('invoices')
+      .select('number')
+      .like('number', `${names.baseCode}%`);
+    if (existing && existing.length > 0) {
+      const taken = new Set(existing.map((row) => row.number));
+      if (taken.has(number)) {
+        let suffix = 2;
+        while (taken.has(`${names.baseCode}_${suffix}`)) {
+          suffix += 1;
+        }
+        number = `${names.baseCode}_${suffix}`;
+      }
+    }
+
+    const pdfFilename = `${number}.pdf`;
 
     const auth = new google.auth.OAuth2(
       process.env.GOOGLE_CLIENT_ID,
@@ -43,7 +65,7 @@ export async function POST(req) {
     const drive = google.drive({ version: 'v3', auth });
     const up = await drive.files.create({
       requestBody: {
-        name: `${number}-${vendor}.pdf`,
+        name: pdfFilename,
         parents: [process.env.DRIVE_FOLDER_ID],
       },
       media: {
@@ -58,10 +80,9 @@ export async function POST(req) {
     });
     const link = up.data.webViewLink;
 
-    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
     const { data: inv, error } = await sb
       .from('invoices')
-      .insert({ number, vendor, total, pdf_url: link })
+      .insert({ number, vendor: names.cleanVendor, total, pdf_url: link })
       .select()
       .single();
     if (error) throw error;
@@ -78,24 +99,41 @@ export async function POST(req) {
       );
 
     const sh = google.sheets({ version: 'v4', auth });
+    const meta = await sh.spreadsheets.get({
+      spreadsheetId: process.env.SHEET_ID,
+      fields: 'sheets.properties.title',
+    });
+    const existingTabs = new Set(
+      (meta.data.sheets || []).map((s) => s.properties?.title).filter(Boolean)
+    );
+    let sheetTitle = number.slice(0, 100);
+    if (existingTabs.has(sheetTitle)) {
+      let tabIdx = 2;
+      while (existingTabs.has(`${number.slice(0, 95)}_${tabIdx}`)) {
+        tabIdx += 1;
+      }
+      sheetTitle = `${number.slice(0, 95)}_${tabIdx}`;
+    }
+
     await sh.spreadsheets.batchUpdate({
       spreadsheetId: process.env.SHEET_ID,
-      requestBody: { requests: [{ addSheet: { properties: { title: number } } }] },
+      requestBody: { requests: [{ addSheet: { properties: { title: sheetTitle } } }] },
     });
     await sh.spreadsheets.values.update({
       spreadsheetId: process.env.SHEET_ID,
-      range: `${number}!A1`,
+      range: `'${sheetTitle}'!A1`,
       valueInputOption: 'RAW',
       requestBody: {
         values: [
-          ['Vendeur', vendor, 'Total', total],
+          ['Facture', number, 'Date', names.dateStr],
+          ['Vendeur', names.cleanVendor, 'Total', total],
           ['Marque', 'Telephone', 'Prix', 'IMEI'],
           ...items.map((x) => [x.brand, x.name, +x.price || 0, x.imei || '']),
         ],
       },
     });
 
-    return Response.json({ number, link });
+    return Response.json({ number, filename: pdfFilename, link });
   } catch (e) {
     return Response.json({ error: String(e.message || e) }, { status: 500 });
   }
