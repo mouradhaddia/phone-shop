@@ -1,0 +1,1 @@
+1. Supabase: run supabase.sql. 2. Gemini key: aistudio.google.com. 3. Google OAuth (Drive+Sheets scopes) refresh token via developers.google.com/oauthplayground (use own credentials). 4. Create Drive folder + Google Sheet, copy IDs. 5. Fill env vars in Vercel. 6. Push to GitHub, import in Vercel.
