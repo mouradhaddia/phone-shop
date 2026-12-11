@@ -1,0 +1,7 @@
+{
+  "name": "Phone Shop",
+  "description": "Application de facturation, scan IMEI par caméra et archivage pour boutique de téléphonie.",
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

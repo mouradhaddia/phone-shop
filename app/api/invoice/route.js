@@ -2,12 +2,17 @@ import { google } from 'googleapis';
 import { createClient } from '@supabase/supabase-js';
 import { Readable } from 'stream';
 import { buildInvoiceNames, getTodayDateString } from '../../../lib/invoiceName';
+import { verifyAuthRequest } from '../../../lib/auth';
 
 export const maxDuration = 60;
 
 export async function GET(req) {
-  if (req.headers.get('x-pass') !== process.env.APP_PASSWORD) {
-    return Response.json({ error: 'auth' }, { status: 401 });
+  const authCheck = verifyAuthRequest(req);
+  if (!authCheck.ok) {
+    return Response.json(
+      { error: authCheck.error, invoices: [], unconfigured: Boolean(authCheck.unconfigured) },
+      { status: authCheck.status }
+    );
   }
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
     return Response.json({ invoices: [], error: 'Supabase non configuré' }, { status: 200 });
@@ -27,8 +32,9 @@ export async function GET(req) {
 }
 
 export async function POST(req) {
-  if (req.headers.get('x-pass') !== process.env.APP_PASSWORD) {
-    return Response.json({ error: 'auth' }, { status: 401 });
+  const authCheck = verifyAuthRequest(req);
+  if (!authCheck.ok) {
+    return Response.json({ error: authCheck.error }, { status: authCheck.status });
   }
   try {
     const { vendor, items, pdf, dateStr } = await req.json();
@@ -138,3 +144,79 @@ export async function POST(req) {
     return Response.json({ error: String(e.message || e) }, { status: 500 });
   }
 }
+
+function extractDriveFileId(url) {
+  if (!url) return null;
+  const str = String(url);
+  const pathMatch = str.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (pathMatch) return pathMatch[1];
+  const queryMatch = str.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (queryMatch) return queryMatch[1];
+  return null;
+}
+
+export async function DELETE(req) {
+  const authCheck = verifyAuthRequest(req);
+  if (!authCheck.ok) {
+    return Response.json({ error: authCheck.error }, { status: authCheck.status });
+  }
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return Response.json({ error: 'Supabase non configuré' }, { status: 500 });
+  }
+
+  let id = new URL(req.url).searchParams.get('id');
+  if (!id) {
+    try {
+      const body = await req.json();
+      id = body?.id;
+    } catch {
+      // No JSON body
+    }
+  }
+  if (!id) {
+    return Response.json({ error: 'Identifiant de facture manquant.' }, { status: 400 });
+  }
+
+  try {
+    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+    const { data: inv, error: fetchError } = await sb
+      .from('invoices')
+      .select('id, number, pdf_url')
+      .eq('id', id)
+      .maybeSingle();
+    if (fetchError) throw fetchError;
+
+    let driveDeleted = false;
+    let driveWarning = '';
+    const fileId = extractDriveFileId(inv?.pdf_url);
+
+    if (
+      fileId &&
+      process.env.GOOGLE_CLIENT_ID &&
+      process.env.GOOGLE_CLIENT_SECRET &&
+      process.env.GOOGLE_REFRESH_TOKEN
+    ) {
+      try {
+        const auth = new google.auth.OAuth2(
+          process.env.GOOGLE_CLIENT_ID,
+          process.env.GOOGLE_CLIENT_SECRET
+        );
+        auth.setCredentials({ refresh_token: process.env.GOOGLE_REFRESH_TOKEN });
+        const drive = google.drive({ version: 'v3', auth });
+        await drive.files.delete({ fileId });
+        driveDeleted = true;
+      } catch (driveErr) {
+        driveWarning = String(driveErr?.message || driveErr);
+      }
+    }
+
+    const { error: deleteError } = await sb.from('invoices').delete().eq('id', id);
+    if (deleteError) throw deleteError;
+
+    return Response.json({ ok: true, id, driveDeleted, driveWarning });
+  } catch (e) {
+    return Response.json({ error: String(e.message || e) }, { status: 500 });
+  }
+}
+

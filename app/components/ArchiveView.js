@@ -2,15 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
   Share2,
+  Trash2,
 } from 'lucide-react';
 
 const formatDate = (iso) => {
@@ -25,26 +29,44 @@ const formatDate = (iso) => {
   }
 };
 
-export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
+export default function ArchiveView({ headers, onUpdatePass, onNewInvoice }) {
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [needsAuthRetry, setNeedsAuthRetry] = useState(false);
+  const [inlinePass, setInlinePass] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+
+  const buildRequestHeaders = useCallback(() => {
+    const fallbackPass =
+      typeof window !== 'undefined' ? localStorage.getItem('pass') || '' : '';
+    const xPass = headers?.['x-pass'] || fallbackPass;
+    return {
+      'Content-Type': 'application/json',
+      ...(xPass ? { 'x-pass': xPass } : {}),
+    };
+  }, [headers]);
 
   const loadInvoices = useCallback(async () => {
     setLoading(true);
     setError('');
+    setNeedsAuthRetry(false);
     try {
       const res = await fetch('/api/invoice', {
         method: 'GET',
-        headers,
+        headers: buildRequestHeaders(),
+        credentials: 'include',
       });
       const data = await res.json();
       if (res.status === 401) {
-        onAuthError?.();
-        setError('Mot de passe invalide. Veuillez vous reconnecter.');
+        setNeedsAuthRetry(true);
+        setError(data.error || 'Authentification requise pour charger les archives.');
         setInvoices([]);
         return;
       }
@@ -62,11 +84,49 @@ export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
     } finally {
       setLoading(false);
     }
-  }, [headers, onAuthError]);
+  }, [buildRequestHeaders]);
 
   useEffect(() => {
     loadInvoices();
   }, [loadInvoices]);
+
+  const handleInlineAuthSubmit = async (e) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setError('');
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password: inlinePass }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Mot de passe incorrect.');
+        return;
+      }
+      onUpdatePass?.(inlinePass);
+      setInlinePass('');
+      setNeedsAuthRetry(false);
+      await loadInvoices();
+    } catch {
+      setError('Erreur réseau lors de la vérification du mot de passe.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!confirmTarget) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !deletingId) {
+        setConfirmTarget(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [confirmTarget, deletingId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -103,6 +163,50 @@ export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
       setTimeout(() => setCopiedId((prev) => (prev === inv.id ? null : prev)), 2000);
     } catch {
       // Clipboard blocked
+    }
+  };
+
+  const handleDeleteConfirmed = async () => {
+    if (!confirmTarget) return;
+    const target = confirmTarget;
+    setDeletingId(target.id);
+    setError('');
+    setStatusMsg('');
+
+    try {
+      const res = await fetch('/api/invoice', {
+        method: 'DELETE',
+        headers: buildRequestHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ id: target.id }),
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        setConfirmTarget(null);
+        setNeedsAuthRetry(true);
+        setError(data.error || 'Authentification requise pour supprimer cette facture.');
+        return;
+      }
+      if (!res.ok || data.error) {
+        setError(data.error || 'Impossible de supprimer cette facture.');
+        setConfirmTarget(null);
+        return;
+      }
+
+      setInvoices((prev) => prev.filter((item) => item.id !== target.id));
+      if (expandedId === target.id) setExpandedId(null);
+      setConfirmTarget(null);
+
+      if (data.driveDeleted) {
+        setStatusMsg(`Facture ${target.number} supprimée de Supabase et Google Drive.`);
+      } else {
+        setStatusMsg(`Facture ${target.number} supprimée de Supabase.`);
+      }
+    } catch {
+      setError('Erreur réseau lors de la suppression.');
+      setConfirmTarget(null);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -143,9 +247,53 @@ export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
         </div>
       </div>
 
+      {statusMsg && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{statusMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusMsg('')}
+            className="shrink-0 text-xs font-semibold underline opacity-80 hover:opacity-100"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          {error}
+        <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={loadInvoices}
+              disabled={loading}
+              className="min-h-[34px] rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              Réessayer
+            </button>
+          </div>
+          {needsAuthRetry && (
+            <form onSubmit={handleInlineAuthSubmit} className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="password"
+                value={inlinePass}
+                onChange={(e) => setInlinePass(e.target.value)}
+                placeholder="Saisir APP_PASSWORD pour déverrouiller les archives"
+                className="min-h-[40px] flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="min-h-[40px] rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {authBusy ? 'Vérification...' : 'Valider'}
+              </button>
+            </form>
+          )}
         </div>
       )}
 
@@ -240,7 +388,7 @@ export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
                     </div>
 
                     {/* Actions */}
-                    <div className="flex flex-wrap items-center justify-end gap-2 md:col-span-3">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 md:col-span-3">
                       <button
                         type="button"
                         onClick={() => setExpandedId(expanded ? null : inv.id)}
@@ -271,6 +419,7 @@ export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
                             onClick={() => handleShareLink(inv)}
                             className="flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
                             title="Partager ou copier le lien"
+                            aria-label="Partager"
                           >
                             {copiedId === inv.id ? (
                               <>
@@ -286,6 +435,17 @@ export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
                           </button>
                         </>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => setConfirmTarget(inv)}
+                        className="flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 hover:text-red-700"
+                        title="Supprimer cette facture"
+                        aria-label={`Supprimer ${inv.number}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span className="sr-only lg:not-sr-only">Supprimer</span>
+                      </button>
                     </div>
                   </div>
 
@@ -330,6 +490,62 @@ export default function ArchiveView({ headers, onAuthError, onNewInvoice }) {
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation modal to prevent accidental deletion taps on mobile */}
+      {confirmTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmer la suppression"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="mb-3 flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Supprimer la facture ?
+                </h2>
+                <p className="truncate text-xs text-slate-500">
+                  {confirmTarget.vendor || 'Vendeur'} ·{' '}
+                  <span className="font-mono-tabular">{confirmTarget.number}</span>
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-600">
+              Cette action supprimera définitivement l’enregistrement de Supabase
+              {confirmTarget.pdf_url ? ' et tentera de supprimer le fichier PDF associé sur Google Drive' : ''}.
+            </p>
+
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmTarget(null)}
+                disabled={Boolean(deletingId)}
+                className="flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteConfirmed}
+                disabled={Boolean(deletingId)}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+              >
+                {deletingId === confirmTarget.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
+                <span>{deletingId === confirmTarget.id ? 'Suppression...' : 'Supprimer'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

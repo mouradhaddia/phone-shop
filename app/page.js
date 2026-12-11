@@ -20,6 +20,7 @@ import {
   User,
 } from 'lucide-react';
 import { brandOf } from '../lib/models';
+import { isValidImeiLuhn } from '../lib/imei';
 import { buildInvoiceNames, getTodayDateString, sanitizeForPdfText } from '../lib/invoiceName';
 import ModelSelector from './components/ModelSelector';
 import CameraScannerModal, { resizeImageFileToBase64 } from './components/CameraScannerModal';
@@ -28,6 +29,8 @@ import ArchiveView from './components/ArchiveView';
 export default function Home() {
   const [pass, setPass] = useState('');
   const [open, setOpen] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
   const [activeTab, setActiveTab] = useState('invoice'); // 'invoice' | 'archive'
 
   const [vendor, setVendor] = useState('');
@@ -37,6 +40,7 @@ export default function Home() {
 
   const [cameraOpen, setCameraOpen] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
+  const [detectedImeis, setDetectedImeis] = useState([]);
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState(null); // { type: 'error' | 'success' | 'info', text: string }
@@ -47,12 +51,33 @@ export default function Home() {
   useEffect(() => {
     const savedPass = localStorage.getItem('pass') || '';
     setPass(savedPass);
+
+    let cancelled = false;
+    fetch('/api/auth', {
+      method: 'GET',
+      headers: savedPass ? { 'x-pass': savedPass } : {},
+      credentials: 'include',
+    })
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setOpen(true);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const headers = useMemo(
-    () => ({ 'Content-Type': 'application/json', 'x-pass': pass }),
-    [pass]
-  );
+  const headers = useMemo(() => {
+    const activePass =
+      pass || (typeof window !== 'undefined' ? localStorage.getItem('pass') || '' : '');
+    return {
+      'Content-Type': 'application/json',
+      ...(activePass ? { 'x-pass': activePass } : {}),
+    };
+  }, [pass]);
 
   const sorted = useMemo(
     () => [...items].sort((a, b) => a.brand.localeCompare(b.brand)),
@@ -73,17 +98,56 @@ export default function Home() {
     setItems([]);
     setVendor('');
     setForm({ name: '', price: '', imei: '' });
+    setDetectedImeis([]);
     setEditingIndex(null);
     setDone(null);
     setNotice(null);
     setActiveTab('invoice');
   };
 
-  const handleLogin = (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
-    localStorage.setItem('pass', pass);
+    setAuthLoading(true);
+    setLoginError('');
     setNotice(null);
-    setOpen(true);
+
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password: pass }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setLoginError(data.error || 'Mot de passe incorrect.');
+        return;
+      }
+
+      localStorage.setItem('pass', pass);
+      setOpen(true);
+
+      if (!res.ok && data.unconfigured) {
+        setNotice({
+          type: 'info',
+          text: 'APP_PASSWORD n’est pas configuré côté serveur. Configurez les variables d’environnement pour activer la sauvegarde et les archives.',
+        });
+      }
+    } catch {
+      setLoginError('Erreur réseau lors de la connexion.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth', { method: 'DELETE', credentials: 'include' });
+    } catch {
+      // Ignore network errors on logout
+    }
+    setOpen(false);
   };
 
   const addOrUpdateItem = (e) => {
@@ -105,6 +169,7 @@ export default function Home() {
       setItems((prev) => prev.map((x, idx) => (idx === editingIndex ? item : x)));
     }
     setForm({ name: '', price: '', imei: '' });
+    setDetectedImeis([]);
     setEditingIndex(null);
     setDone(null);
     setNotice(null);
@@ -112,11 +177,13 @@ export default function Home() {
 
   const handleOcrCapture = async (base64Img) => {
     setOcrBusy(true);
+    setDetectedImeis([]);
     setNotice({ type: 'info', text: 'Analyse Gemini Vision en cours...' });
     try {
       const res = await fetch('/api/ocr', {
         method: 'POST',
         headers,
+        credentials: 'include',
         body: JSON.stringify({ img: base64Img }),
       });
       const data = await res.json();
@@ -134,25 +201,36 @@ export default function Home() {
         });
         return;
       }
-      if (!data.imei && !data.name && !data.price) {
+
+      const imeisList = Array.isArray(data.imeis) ? data.imeis : [];
+      setDetectedImeis(imeisList);
+
+      setForm((prev) => ({
+        name: prev.name || data.name || '',
+        price: prev.price || data.price || '',
+        imei: data.imei || prev.imei,
+      }));
+
+      if (data.status === 'valid') {
+        setNotice({
+          type: 'success',
+          text: data.message || `IMEI validé (Luhn) : ${data.imei}`,
+        });
+      } else if (data.status === 'unverified_luhn') {
         setNotice({
           type: 'info',
-          text: 'Aucun IMEI détecté sur cette image. Réessayez avec une photo plus nette ou saisissez l’IMEI manuellement.',
+          text: data.message || `IMEI extrait (${data.imei}). Vérifiez les chiffres manuellement.`,
+        });
+      } else if (data.status === 'blurry') {
+        setNotice({
+          type: 'error',
+          text: data.message || 'Photo floue : aucun chiffre deviné. Reprenez une photo nette.',
         });
       } else {
-        setForm((prev) => ({
-          name: prev.name || data.name || '',
-          price: prev.price || data.price || '',
-          imei: data.imei || prev.imei,
-        }));
-        if (data.imei) {
-          setNotice({ type: 'success', text: `IMEI extrait avec succès : ${data.imei}` });
-        } else {
-          setNotice({
-            type: 'info',
-            text: 'Modèle ou prix détecté, mais aucun IMEI à 15 chiffres trouvé. Complétez l’IMEI manuellement ou réessayez.',
-          });
-        }
+        setNotice({
+          type: 'info',
+          text: data.message || 'Aucun IMEI à 15 chiffres détecté. Réessayez ou saisissez manuellement.',
+        });
       }
     } catch {
       setNotice({ type: 'error', text: 'Erreur réseau lors de la lecture Gemini Vision.' });
@@ -221,6 +299,7 @@ export default function Home() {
       const res = await fetch('/api/invoice', {
         method: 'POST',
         headers,
+        credentials: 'include',
         body: JSON.stringify({
           vendor: vendor.trim(),
           items: sorted,
@@ -337,17 +416,29 @@ export default function Home() {
             type="password"
             placeholder="Saisir le mot de passe"
             value={pass}
-            onChange={(e) => setPass(e.target.value)}
+            onChange={(e) => {
+              setPass(e.target.value);
+              if (loginError) setLoginError('');
+            }}
             autoFocus
             className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
 
+          {loginError && (
+            <p className="mt-2 text-xs font-medium text-red-600">{loginError}</p>
+          )}
+
           <button
             type="submit"
-            className="mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800"
+            disabled={authLoading}
+            className="mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
           >
-            <Lock className="h-4 w-4" />
-            <span>Entrer</span>
+            {authLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Lock className="h-4 w-4" />
+            )}
+            <span>{authLoading ? 'Vérification...' : 'Entrer'}</span>
           </button>
         </form>
       </main>
@@ -402,7 +493,7 @@ export default function Home() {
             </button>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={handleLogout}
               className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
               title="Verrouiller / Changer de mot de passe"
               aria-label="Verrouiller"
@@ -444,7 +535,10 @@ export default function Home() {
         {activeTab === 'archive' ? (
           <ArchiveView
             headers={headers}
-            onAuthError={() => setOpen(false)}
+            onUpdatePass={(newPass) => {
+              setPass(newPass);
+              localStorage.setItem('pass', newPass);
+            }}
             onNewInvoice={resetDraft}
           />
         ) : (
@@ -519,9 +613,28 @@ export default function Home() {
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                      IMEI (optionnel)
-                    </label>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-700">
+                        IMEI (optionnel)
+                      </label>
+                      {form.imei.trim() && (
+                        <span
+                          className={`text-[11px] font-medium tabular-nums ${
+                            /^\d{15}$/.test(form.imei.trim())
+                              ? isValidImeiLuhn(form.imei.trim())
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {/^\d{15}$/.test(form.imei.trim())
+                            ? isValidImeiLuhn(form.imei.trim())
+                              ? '15 chiffres · Luhn OK'
+                              : '15 chiffres · Vérifier'
+                            : `${form.imei.trim().replace(/\D/g, '').length}/15 chiffres`}
+                        </span>
+                      )}
+                    </div>
                     <input
                       type="text"
                       inputMode="numeric"
@@ -532,6 +645,33 @@ export default function Home() {
                     />
                   </div>
                 </div>
+
+                {detectedImeis.length > 1 && (
+                  <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-xs font-semibold text-slate-700">
+                      Plusieurs IMEI détectés (choisir ou modifier ci-dessus) :
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detectedImeis.map((cand, idx) => {
+                        const selected = form.imei.trim() === cand.value;
+                        return (
+                          <button
+                            key={cand.value}
+                            type="button"
+                            onClick={() => setForm((prev) => ({ ...prev, imei: cand.value }))}
+                            className={`font-mono-tabular min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                              selected
+                                ? 'bg-blue-600 text-white'
+                                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            IMEI {idx + 1}: {cand.value}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Primary Live Camera Capture + Secondary PC Photo Test */}
                 <div className="space-y-2">
