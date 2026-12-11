@@ -22,6 +22,17 @@ function getGoogleAuth() {
   return oauth2;
 }
 
+function extractDriveFileId(urlOrId) {
+  const raw = String(urlOrId || '').trim();
+  if (!raw) return null;
+  const byPath = raw.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (byPath) return byPath[1];
+  const byQuery = raw.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (byQuery) return byQuery[1];
+  if (!raw.includes('/') && raw.length >= 10) return raw;
+  return null;
+}
+
 export async function GET(req) {
   const auth = verifyAuthRequest(req);
   if (!auth.ok) {
@@ -42,7 +53,7 @@ export async function GET(req) {
   try {
     const { data, error } = await supabase
       .from('invoices')
-      .select('*')
+      .select('id, number, vendor, total, pdf_url, created_at, phones(id, brand, name, price, imei)')
       .order('created_at', { ascending: false })
       .limit(200);
 
@@ -53,7 +64,19 @@ export async function GET(req) {
       );
     }
 
-    return NextResponse.json({ invoices: data || [] });
+    const invoices = (data || []).map((inv) => ({
+      id: inv.id,
+      number: inv.number,
+      vendor: inv.vendor,
+      total: inv.total,
+      pdf_url: inv.pdf_url || null,
+      drive_link: inv.pdf_url || null,
+      drive_id: extractDriveFileId(inv.pdf_url),
+      created_at: inv.created_at,
+      items: Array.isArray(inv.phones) ? inv.phones : [],
+    }));
+
+    return NextResponse.json({ invoices });
   } catch (err) {
     return NextResponse.json(
       { error: err?.message || 'Erreur serveur lors de la lecture des archives.' },
@@ -127,7 +150,7 @@ export async function POST(req) {
 
   const googleAuth = getGoogleAuth();
   let driveId = null;
-  let driveLink = null;
+  let pdfUrl = null;
 
   // 1. Upload PDF to Google Drive
   if (googleAuth && process.env.DRIVE_FOLDER_ID) {
@@ -149,7 +172,21 @@ export async function POST(req) {
       });
 
       driveId = uploadRes?.data?.id || null;
-      driveLink = uploadRes?.data?.webViewLink || null;
+      pdfUrl =
+        uploadRes?.data?.webViewLink ||
+        (driveId ? `https://drive.google.com/file/d/${driveId}/view` : null);
+
+      if (driveId) {
+        try {
+          await drive.permissions.create({
+            fileId: driveId,
+            requestBody: { role: 'reader', type: 'anyone' },
+            supportsAllDrives: true,
+          });
+        } catch {
+          // Non-fatal if Drive sharing policy restricts public link
+        }
+      }
     } catch (err) {
       return NextResponse.json(
         { error: `Erreur Google Drive : ${err?.message || 'Upload impossible'}` },
@@ -158,22 +195,18 @@ export async function POST(req) {
     }
   }
 
-  // 2. Insert record in Supabase
+  // 2. Insert invoice and linked phone rows in Supabase (matches supabase.sql schema)
   let savedRecord = null;
   try {
     const { data: inserted, error: insertError } = await supabase
       .from('invoices')
-      .insert([
-        {
-          number: names.baseFilename,
-          vendor,
-          items,
-          total,
-          drive_id: driveId,
-          drive_link: driveLink,
-        },
-      ])
-      .select()
+      .insert({
+        number: names.baseFilename,
+        vendor,
+        total,
+        pdf_url: pdfUrl,
+      })
+      .select('id, number, vendor, total, pdf_url, created_at')
       .single();
 
     if (insertError) {
@@ -183,6 +216,25 @@ export async function POST(req) {
       );
     }
     savedRecord = inserted;
+
+    const phoneRows = items.map((item) => ({
+      invoice_id: inserted.id,
+      brand: String(item?.brand || '').trim(),
+      name: String(item?.name || '').trim(),
+      price: Number(item?.price) || 0,
+      imei: String(item?.imei || '').trim(),
+    }));
+
+    const { error: phonesError } = await supabase
+      .from('phones')
+      .insert(phoneRows);
+
+    if (phonesError) {
+      return NextResponse.json(
+        { error: `Erreur Supabase (phones) : ${phonesError.message}` },
+        { status: 500 }
+      );
+    }
   } catch (err) {
     return NextResponse.json(
       { error: `Erreur Supabase : ${err?.message || 'Insertion échouée'}` },
@@ -211,7 +263,7 @@ export async function POST(req) {
         Number(item.price) || 0,
         item.imei || '',
         total,
-        driveLink || '',
+        pdfUrl || '',
       ]);
 
       await sheets.spreadsheets.values.append({
@@ -231,7 +283,8 @@ export async function POST(req) {
     number: names.baseFilename,
     filename: names.pdfFilename,
     title: names.title,
-    link: driveLink,
+    link: pdfUrl,
+    pdf_url: pdfUrl,
     drive_id: driveId,
     total,
     sheetWarning,
@@ -259,11 +312,11 @@ export async function DELETE(req) {
   let id = url.searchParams.get('id') || '';
   let driveId = url.searchParams.get('drive_id') || '';
 
-  if (!id) {
+  if (!id || !driveId) {
     try {
       const body = await req.json();
-      id = String(body.id || '').trim();
-      driveId = String(body.drive_id || driveId || '').trim();
+      if (!id) id = String(body.id || '').trim();
+      if (!driveId) driveId = String(body.drive_id || '').trim();
     } catch {
       // Ignore invalid/empty body
     }
@@ -277,11 +330,11 @@ export async function DELETE(req) {
     if (!driveId) {
       const { data: existing } = await supabase
         .from('invoices')
-        .select('drive_id')
+        .select('id, pdf_url')
         .eq('id', id)
         .maybeSingle();
-      if (existing?.drive_id) {
-        driveId = existing.drive_id;
+      if (existing?.pdf_url) {
+        driveId = extractDriveFileId(existing.pdf_url) || '';
       }
     }
 
@@ -299,6 +352,7 @@ export async function DELETE(req) {
       }
     }
 
+    // Deleting from invoices cascades to phones (on delete cascade)
     const { error: deleteError } = await supabase
       .from('invoices')
       .delete()

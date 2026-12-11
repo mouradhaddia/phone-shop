@@ -707,6 +707,9 @@
   .mb-1\.5 {
     margin-bottom: calc(var(--spacing) * 1.5);
   }
+  .mb-3 {
+    margin-bottom: calc(var(--spacing) * 3);
+  }
   .mb-4 {
     margin-bottom: calc(var(--spacing) * 4);
   }
@@ -892,6 +895,9 @@
   }
   .min-w-0 {
     min-width: 0px;
+  }
+  .min-w-\[36px\] {
+    min-width: 36px;
   }
   .min-w-\[38px\] {
     min-width: 38px;
@@ -1118,6 +1124,12 @@
   }
   .bg-blue-600 {
     background-color: var(--color-blue-600);
+  }
+  .bg-blue-600\/80 {
+    background-color: color-mix(in srgb, oklch(54.6% 0.245 262.881) 80%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-blue-600) 80%, transparent);
+    }
   }
   .bg-emerald-50 {
     background-color: var(--color-emerald-50);
@@ -1505,6 +1517,9 @@
     .hover\:bg-blue-100:hover {
       background-color: var(--color-blue-100);
     }
+    .hover\:bg-blue-600:hover {
+      background-color: var(--color-blue-600);
+    }
     .hover\:bg-blue-700:hover {
       background-color: var(--color-blue-700);
     }
@@ -1596,18 +1611,35 @@
   .disabled\:opacity-60:disabled {
     opacity: 60%;
   }
+  @media (width >= 400px) {
+    .min-\[400px\]\:block {
+      display: block;
+    }
+  }
   @media (width >= 40rem) {
     .sm\:col-span-2 {
       grid-column: span 2 / span 2;
     }
-    .sm\:hidden {
-      display: none;
-    }
     .sm\:inline {
       display: inline;
     }
+    .sm\:h-3\.5 {
+      height: calc(var(--spacing) * 3.5);
+    }
+    .sm\:min-h-\[36px\] {
+      min-height: 36px;
+    }
+    .sm\:min-h-\[38px\] {
+      min-height: 38px;
+    }
+    .sm\:w-3\.5 {
+      width: calc(var(--spacing) * 3.5);
+    }
     .sm\:max-w-md {
       max-width: var(--container-md);
+    }
+    .sm\:min-w-\[38px\] {
+      min-width: 38px;
     }
     .sm\:grid-cols-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1624,11 +1656,17 @@
     .sm\:justify-end {
       justify-content: flex-end;
     }
+    .sm\:gap-1 {
+      gap: var(--spacing);
+    }
+    .sm\:gap-1\.5 {
+      gap: calc(var(--spacing) * 1.5);
+    }
     .sm\:gap-2 {
       gap: calc(var(--spacing) * 2);
     }
-    .sm\:gap-8 {
-      gap: calc(var(--spacing) * 8);
+    .sm\:gap-6 {
+      gap: calc(var(--spacing) * 6);
     }
     .sm\:rounded-2xl {
       border-radius: var(--radius-2xl);

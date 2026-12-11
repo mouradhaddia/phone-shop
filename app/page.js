@@ -47,6 +47,7 @@ export default function Home() {
   const [done, setDone] = useState(null); // { number, filename, link, blob }
 
   const pcPhotoInputRef = useRef(null);
+  const vendorInputRef = useRef(null);
 
   useEffect(() => {
     const savedPass = localStorage.getItem('pass') || '';
@@ -251,10 +252,12 @@ export default function Home() {
     }
   };
 
-  const makePdf = async (customTitle) => {
+  const makePdf = async (customTitle, customItems = sorted) => {
     const { jsPDF } = await import('jspdf');
     const autoTable = (await import('jspdf-autotable')).default;
     const doc = new jsPDF();
+    const list = [...customItems].sort((a, b) => (a.brand || '').localeCompare(b.brand || ''));
+    const listTotal = list.reduce((s, x) => s + (+x.price || 0), 0);
     const titleText = sanitizeForPdfText(customTitle || invoiceNames.title);
     const dateLine = sanitizeForPdfText(
       `Date : ${new Date().toLocaleString('fr-FR')}`
@@ -268,33 +271,58 @@ export default function Home() {
     autoTable(doc, {
       startY: 29,
       head: [['Marque', 'Telephone', 'Prix', 'IMEI']],
-      body: sorted.map((x) => [
+      body: list.map((x) => [
         sanitizeForPdfText(x.brand),
         sanitizeForPdfText(x.name),
         String(x.price || '0'),
         sanitizeForPdfText(x.imei || '-'),
       ]),
-      foot: [['', 'Total', String(total), '']],
+      foot: [['', 'Total', String(listTotal), '']],
     });
     return doc;
   };
 
+  const getEffectiveItemsForAction = () => {
+    if (items.length > 0) return items;
+    const draftName = form.name.trim();
+    if (!draftName) return [];
+    const draftItem = {
+      name: draftName,
+      price: form.price,
+      imei: form.imei.trim(),
+      brand: brandOf(draftName),
+    };
+    setItems([draftItem]);
+    setForm({ name: '', price: '', imei: '' });
+    setDetectedImeis([]);
+    setEditingIndex(null);
+    return [draftItem];
+  };
+
   const handleSave = async () => {
     if (!vendor.trim()) {
-      setNotice({ type: 'error', text: 'Veuillez saisir le nom du vendeur avant d’enregistrer.' });
+      setNotice({ type: 'error', text: 'Veuillez saisir le nom du vendeur en haut avant d’enregistrer.' });
+      vendorInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      vendorInputRef.current?.focus();
       return;
     }
-    if (items.length === 0) {
-      setNotice({ type: 'error', text: 'Ajoutez au moins un téléphone au bon.' });
+
+    const effectiveItems = getEffectiveItemsForAction();
+    if (effectiveItems.length === 0) {
+      setNotice({ type: 'error', text: 'Ajoutez au moins un téléphone au bon avant d’enregistrer.' });
       return;
     }
+
+    const sortedItems = [...effectiveItems].sort((a, b) =>
+      (a.brand || '').localeCompare(b.brand || '')
+    );
 
     setSaving(true);
     setNotice(null);
     try {
       const todayStr = getTodayDateString();
       const names = buildInvoiceNames(vendor, todayStr);
-      const doc = await makePdf(names.title);
+      const doc = await makePdf(names.title, sortedItems);
       const pdf = doc.output('datauristring').split(',')[1];
       const res = await fetch('/api/invoice', {
         method: 'POST',
@@ -302,12 +330,12 @@ export default function Home() {
         credentials: 'include',
         body: JSON.stringify({
           vendor: vendor.trim(),
-          items: sorted,
+          items: sortedItems,
           pdf,
           dateStr: todayStr,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.status === 401) {
         setNotice({ type: 'error', text: 'Mot de passe invalide (APP_PASSWORD).' });
         return;
@@ -322,8 +350,11 @@ export default function Home() {
         type: 'success',
         text: `Facture ${filename} enregistrée sur Drive, Sheets et Supabase.`,
       });
-    } catch {
-      setNotice({ type: 'error', text: 'Erreur réseau lors de l’enregistrement.' });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err?.message ? `Erreur lors de l’enregistrement : ${err.message}` : 'Erreur réseau lors de l’enregistrement.',
+      });
     } finally {
       setSaving(false);
     }
@@ -341,7 +372,8 @@ export default function Home() {
   };
 
   const handleShare = async () => {
-    if (items.length === 0) {
+    const effectiveItems = getEffectiveItemsForAction();
+    if (effectiveItems.length === 0) {
       setNotice({ type: 'error', text: 'Ajoutez au moins un téléphone avant de partager.' });
       return;
     }
@@ -351,7 +383,7 @@ export default function Home() {
       let blob = done?.blob;
       const filename = done?.filename || invoiceNames.pdfFilename;
       if (!blob) {
-        const doc = await makePdf(invoiceNames.title);
+        const doc = await makePdf(invoiceNames.title, effectiveItems);
         blob = doc.output('blob');
       }
       const file = new File([blob], filename, { type: 'application/pdf' });
@@ -443,55 +475,56 @@ export default function Home() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-900">
       {/* Top Navigation Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:gap-8 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-1.5 px-3 sm:gap-6 sm:px-6">
           <span className="pattaya-regular shrink-0 whitespace-nowrap text-lg leading-none text-slate-900 sm:text-2xl">
             Ayoub Phone
           </span>
 
-          <nav className="flex items-center gap-1 rounded-xl bg-slate-100 p-1" aria-label="Navigation principale">
+          <nav className="flex min-w-0 items-center gap-0.5 rounded-xl bg-slate-100 p-1 sm:gap-1" aria-label="Navigation principale">
             <button
               type="button"
               onClick={() => setActiveTab('invoice')}
-              className={`flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 sm:text-sm ${
+              className={`flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:min-h-[36px] sm:gap-1.5 sm:px-3 sm:text-sm ${
                 activeTab === 'invoice'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <FileText className="h-3.5 w-3.5" />
+              <FileText className="hidden h-3.5 w-3.5 min-[400px]:block" />
               <span>Facturation</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('archive')}
-              className={`flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 sm:text-sm ${
+              className={`flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:min-h-[36px] sm:gap-1.5 sm:px-3 sm:text-sm ${
                 activeTab === 'archive'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Archive className="h-3.5 w-3.5" />
+              <Archive className="hidden h-3.5 w-3.5 min-[400px]:block" />
               <span>Archive</span>
             </button>
           </nav>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             <button
               type="button"
               onClick={resetDraft}
-              className="flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 sm:px-3.5"
+              title="Nouveau bon"
+              aria-label="Nouveau bon"
+              className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-2 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 sm:min-h-[38px] sm:px-3.5"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               <span className="hidden sm:inline">Nouveau bon</span>
-              <span className="sm:hidden">Nouveau</span>
             </button>
             <button
               type="button"
               onClick={handleLogout}
-              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+              className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:min-h-[38px] sm:min-w-[38px]"
               title="Verrouiller / Changer de mot de passe"
               aria-label="Verrouiller"
             >
@@ -549,6 +582,7 @@ export default function Home() {
                   <span>Nom du vendeur</span>
                 </label>
                 <input
+                  ref={vendorInputRef}
                   type="text"
                   placeholder="Ex: Karim, Boutique Centre..."
                   value={vendor}
@@ -842,12 +876,37 @@ export default function Home() {
                     </span>
                   </div>
 
+                  {notice && (
+                    <div
+                      className={`mb-3 flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                        notice.type === 'error'
+                          ? 'border-red-200 bg-red-50 text-red-900'
+                          : notice.type === 'success'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : 'border-blue-200 bg-blue-50 text-blue-900'
+                      }`}
+                    >
+                      <span>{notice.text}</span>
+                      <button
+                        type="button"
+                        onClick={() => setNotice(null)}
+                        className="shrink-0 underline opacity-80 hover:opacity-100"
+                      >
+                        Fermer
+                      </button>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <button
                       type="button"
                       onClick={handleSave}
-                      disabled={saving || items.length === 0 || !vendor.trim()}
-                      className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={saving}
+                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        items.length === 0 && !form.name.trim() || !vendor.trim()
+                          ? 'bg-blue-600/80 hover:bg-blue-600'
+                          : 'bg-blue-600 hover:bg-blue-700'
+                      }`}
                     >
                       {saving ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -860,8 +919,8 @@ export default function Home() {
                     <button
                       type="button"
                       onClick={handleShare}
-                      disabled={sharing || items.length === 0}
-                      className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={sharing}
+                      className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <Share2 className="h-4 w-4" />
                       <span>{sharing ? 'Préparation...' : 'Share (Partager)'}</span>

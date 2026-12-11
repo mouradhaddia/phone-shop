@@ -1,6 +1,4 @@
 {
-  "/api/auth/route": "app/api/auth/route.js",
   "/page": "app/page.js",
-  "/api/ocr/route": "app/api/ocr/route.js",
   "/api/invoice/route": "app/api/invoice/route.js"
 }
