@@ -33,6 +33,25 @@ function extractDriveFileId(urlOrId) {
   return null;
 }
 
+const STORAGE_SUFFIX_RE = /\s+\((64\s*Go|128\s*Go|256\s*Go|512\s*Go|1\s*To|2\s*To)\)$/i;
+
+function normalizePhoneItem(phone) {
+  const rawName = String(phone?.name || '').trim();
+  const explicitStorage = String(phone?.storage || '').trim();
+  if (explicitStorage) {
+    return { ...phone, name: rawName, storage: explicitStorage };
+  }
+  const match = rawName.match(STORAGE_SUFFIX_RE);
+  if (match) {
+    return {
+      ...phone,
+      name: rawName.replace(STORAGE_SUFFIX_RE, '').trim(),
+      storage: match[1].replace(/\s+/g, ' '),
+    };
+  }
+  return { ...phone, name: rawName, storage: '' };
+}
+
 export async function GET(req) {
   const auth = verifyAuthRequest(req);
   if (!auth.ok) {
@@ -53,7 +72,7 @@ export async function GET(req) {
   try {
     const { data, error } = await supabase
       .from('invoices')
-      .select('id, number, vendor, total, pdf_url, created_at, phones(id, brand, name, price, imei)')
+      .select('id, number, vendor, total, pdf_url, created_at, phones(*)')
       .order('created_at', { ascending: false })
       .limit(200);
 
@@ -73,7 +92,7 @@ export async function GET(req) {
       drive_link: inv.pdf_url || null,
       drive_id: extractDriveFileId(inv.pdf_url),
       created_at: inv.created_at,
-      items: Array.isArray(inv.phones) ? inv.phones : [],
+      items: Array.isArray(inv.phones) ? inv.phones.map(normalizePhoneItem) : [],
     }));
 
     return NextResponse.json({ invoices });
@@ -217,17 +236,39 @@ export async function POST(req) {
     }
     savedRecord = inserted;
 
-    const phoneRows = items.map((item) => ({
+    const phoneRowsWithStorage = items.map((item) => ({
       invoice_id: inserted.id,
       brand: String(item?.brand || '').trim(),
       name: String(item?.name || '').trim(),
+      storage: String(item?.storage || '').trim(),
       price: Number(item?.price) || 0,
       imei: String(item?.imei || '').trim(),
     }));
 
-    const { error: phonesError } = await supabase
+    let { error: phonesError } = await supabase
       .from('phones')
-      .insert(phoneRows);
+      .insert(phoneRowsWithStorage);
+
+    // Fallback if existing Supabase phones table doesn't have the storage column yet
+    if (
+      phonesError &&
+      /storage/i.test(phonesError.message || '') &&
+      /(column|schema cache)/i.test(phonesError.message || '')
+    ) {
+      const legacyPhoneRows = items.map((item) => {
+        const cleanName = String(item?.name || '').trim();
+        const cleanStorage = String(item?.storage || '').trim();
+        return {
+          invoice_id: inserted.id,
+          brand: String(item?.brand || '').trim(),
+          name: cleanStorage ? `${cleanName} (${cleanStorage})` : cleanName,
+          price: Number(item?.price) || 0,
+          imei: String(item?.imei || '').trim(),
+        };
+      });
+      const retry = await supabase.from('phones').insert(legacyPhoneRows);
+      phonesError = retry.error;
+    }
 
     if (phonesError) {
       return NextResponse.json(
@@ -260,6 +301,7 @@ export async function POST(req) {
         vendor,
         item.brand || '',
         item.name || '',
+        item.storage || '',
         Number(item.price) || 0,
         item.imei || '',
         total,

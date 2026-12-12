@@ -138,7 +138,7 @@ export default function ArchiveView({ headers, onUpdatePass, onNewInvoice }) {
     if (!q) return invoices;
     return invoices.filter((inv) => {
       const itemsText = Array.isArray(inv.items)
-        ? inv.items.map((x) => `${x.name || ''} ${x.imei || ''}`).join(' ')
+        ? inv.items.map((x) => `${x.name || ''} ${x.storage || ''} ${x.imei || ''}`).join(' ')
         : '';
       return `${inv.number || ''} ${inv.vendor || ''} ${itemsText}`
         .toLowerCase()
@@ -341,21 +341,25 @@ export default function ArchiveView({ headers, onUpdatePass, onNewInvoice }) {
                     <table className="w-full table-fixed border-collapse text-left text-xs sm:text-sm">
                       <thead>
                         <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
-                          <th className="w-[44%] px-4 py-2.5">Nom</th>
-                          <th className="w-[20%] px-2 py-2.5 text-right">Prix</th>
-                          <th className="w-[36%] px-4 py-2.5">IMEI</th>
+                          <th className="w-[34%] px-3 py-2.5 sm:px-4">Nom</th>
+                          <th className="w-[16%] px-1.5 py-2.5 sm:px-2">Stockage</th>
+                          <th className="w-[18%] px-1.5 py-2.5 text-right sm:px-2">Prix</th>
+                          <th className="w-[32%] px-3 py-2.5 sm:px-4">IMEI</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {items.map((item, idx) => (
                           <tr key={`${inv.id}-${idx}`}>
-                            <td className="px-4 py-2.5 font-medium text-slate-800 break-words">
+                            <td className="break-words px-3 py-2.5 font-medium text-slate-800 sm:px-4">
                               {item.name}
                             </td>
-                            <td className="font-mono-tabular px-2 py-2.5 text-right text-slate-800">
+                            <td className="font-mono-tabular whitespace-nowrap px-1.5 py-2.5 text-slate-700 sm:px-2">
+                              {item.storage || '—'}
+                            </td>
+                            <td className="font-mono-tabular px-1.5 py-2.5 text-right text-slate-800 sm:px-2">
                               {(Number(item.price) || 0).toLocaleString('fr-FR')}
                             </td>
-                            <td className="font-mono-tabular px-4 py-2.5 text-slate-600 break-all">
+                            <td className="font-mono-tabular break-all px-3 py-2.5 text-slate-600 sm:px-4">
                               {item.imei || '—'}
                             </td>
                           </tr>

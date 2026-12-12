@@ -26,6 +26,8 @@ import ModelSelector from './components/ModelSelector';
 import CameraScannerModal, { resizeImageFileToBase64 } from './components/CameraScannerModal';
 import ArchiveView from './components/ArchiveView';
 
+const STORAGE_OPTIONS = ['64 Go', '128 Go', '256 Go', '512 Go', '1 To', '2 To'];
+
 export default function Home() {
   const [pass, setPass] = useState('');
   const [open, setOpen] = useState(false);
@@ -34,7 +36,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState('invoice'); // 'invoice' | 'archive'
 
   const [vendor, setVendor] = useState('');
-  const [form, setForm] = useState({ name: '', price: '', imei: '' });
+  const [form, setForm] = useState({ name: '', storage: '', price: '', imei: '' });
   const [items, setItems] = useState([]);
   const [editingIndex, setEditingIndex] = useState(null);
 
@@ -98,7 +100,7 @@ export default function Home() {
   const resetDraft = () => {
     setItems([]);
     setVendor('');
-    setForm({ name: '', price: '', imei: '' });
+    setForm({ name: '', storage: '', price: '', imei: '' });
     setDetectedImeis([]);
     setEditingIndex(null);
     setDone(null);
@@ -160,6 +162,7 @@ export default function Home() {
     }
     const item = {
       name: cleanName,
+      storage: (form.storage || '').trim(),
       price: form.price,
       imei: form.imei.trim(),
       brand: brandOf(cleanName),
@@ -169,7 +172,7 @@ export default function Home() {
     } else {
       setItems((prev) => prev.map((x, idx) => (idx === editingIndex ? item : x)));
     }
-    setForm({ name: '', price: '', imei: '' });
+    setForm({ name: '', storage: '', price: '', imei: '' });
     setDetectedImeis([]);
     setEditingIndex(null);
     setDone(null);
@@ -207,6 +210,7 @@ export default function Home() {
       setDetectedImeis(imeisList);
 
       setForm((prev) => ({
+        ...prev,
         name: prev.name || data.name || '',
         price: prev.price || data.price || '',
         imei: data.imei || prev.imei,
@@ -270,14 +274,15 @@ export default function Home() {
 
     autoTable(doc, {
       startY: 29,
-      head: [['Marque', 'Telephone', 'Prix', 'IMEI']],
+      head: [['Marque', 'Telephone', 'Stockage', 'Prix', 'IMEI']],
       body: list.map((x) => [
         sanitizeForPdfText(x.brand),
         sanitizeForPdfText(x.name),
+        sanitizeForPdfText(x.storage || '-'),
         String(x.price || '0'),
         sanitizeForPdfText(x.imei || '-'),
       ]),
-      foot: [['', 'Total', String(listTotal), '']],
+      foot: [['', '', 'Total', String(listTotal), '']],
     });
     return doc;
   };
@@ -288,12 +293,13 @@ export default function Home() {
     if (!draftName) return [];
     const draftItem = {
       name: draftName,
+      storage: (form.storage || '').trim(),
       price: form.price,
       imei: form.imei.trim(),
       brand: brandOf(draftName),
     };
     setItems([draftItem]);
-    setForm({ name: '', price: '', imei: '' });
+    setForm({ name: '', storage: '', price: '', imei: '' });
     setDetectedImeis([]);
     setEditingIndex(null);
     return [draftItem];
@@ -613,7 +619,7 @@ export default function Home() {
                       type="button"
                       onClick={() => {
                         setEditingIndex(null);
-                        setForm({ name: '', price: '', imei: '' });
+                        setForm({ name: '', storage: '', price: '', imei: '' });
                       }}
                       className="text-xs font-medium text-slate-500 hover:text-slate-900"
                     >
@@ -626,6 +632,48 @@ export default function Home() {
                   value={form.name}
                   onChange={(name) => setForm((prev) => ({ ...prev, name }))}
                 />
+
+                {/* Phone Storage Selector (64 Go -> 2 To) */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Stockage
+                    </label>
+                    {form.storage && (
+                      <button
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, storage: '' }))}
+                        className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                      >
+                        Effacer
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                    {STORAGE_OPTIONS.map((opt) => {
+                      const active = form.storage === opt;
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              storage: prev.storage === opt ? '' : opt,
+                            }))
+                          }
+                          className={`font-mono-tabular min-h-[38px] rounded-xl border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
@@ -776,20 +824,21 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* 3-Column Table: Nom | Prix | IMEI */}
+                {/* 4-Column Table: Nom | Stockage | Prix | IMEI */}
                 <div className="w-full overflow-x-hidden">
                   <table className="w-full table-fixed border-collapse text-left">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                        <th className="w-[42%] px-3 py-3 sm:px-5">Nom</th>
-                        <th className="w-[20%] px-2 py-3 text-right sm:px-3">Prix</th>
-                        <th className="w-[38%] px-3 py-3 sm:px-5">IMEI</th>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 sm:text-xs">
+                        <th className="w-[32%] px-2.5 py-3 sm:px-4">Nom</th>
+                        <th className="w-[16%] px-1.5 py-3 sm:px-2.5">Stockage</th>
+                        <th className="w-[17%] px-1.5 py-3 text-right sm:px-2.5">Prix</th>
+                        <th className="w-[35%] px-2.5 py-3 sm:px-4">IMEI</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 text-sm">
+                    <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
                       {items.length === 0 ? (
                         <tr>
-                          <td colSpan={3} className="px-4 py-10 text-center text-sm text-slate-500">
+                          <td colSpan={4} className="px-4 py-10 text-center text-sm text-slate-500">
                             Aucun téléphone ajouté. Utilisez le catalogue ou le scanner caméra à gauche.
                           </td>
                         </tr>
@@ -802,24 +851,29 @@ export default function Home() {
                             }`}
                           >
                             {/* Column 1: Nom */}
-                            <td className="px-3 py-3 align-middle sm:px-5">
+                            <td className="px-2.5 py-3 align-middle sm:px-4">
                               <div className="break-words font-medium leading-snug text-slate-900">
                                 {item.name}
                               </div>
-                              <div className="mt-0.5 text-xs text-slate-500">{item.brand}</div>
+                              <div className="mt-0.5 text-[11px] text-slate-500 sm:text-xs">{item.brand}</div>
                             </td>
 
-                            {/* Column 2: Prix */}
-                            <td className="font-mono-tabular px-2 py-3 text-right align-middle font-semibold text-slate-900 sm:px-3">
+                            {/* Column 2: Stockage */}
+                            <td className="font-mono-tabular whitespace-nowrap px-1.5 py-3 align-middle font-medium text-slate-700 sm:px-2.5">
+                              {item.storage || '—'}
+                            </td>
+
+                            {/* Column 3: Prix */}
+                            <td className="font-mono-tabular px-1.5 py-3 text-right align-middle font-semibold text-slate-900 sm:px-2.5">
                               {item.price !== '' && item.price !== undefined
                                 ? Number(item.price).toLocaleString('fr-FR')
                                 : '0'}
                             </td>
 
-                            {/* Column 3: IMEI + quick edit/delete */}
-                            <td className="px-3 py-3 align-middle sm:px-5">
+                            {/* Column 4: IMEI + quick edit/delete */}
+                            <td className="px-2.5 py-3 align-middle sm:px-4">
                               <div className="flex items-center justify-between gap-1">
-                                <span className="font-mono-tabular min-w-0 flex-1 break-all text-xs text-slate-700 sm:text-sm">
+                                <span className="font-mono-tabular min-w-0 flex-1 break-all text-[11px] text-slate-700 sm:text-xs">
                                   {item.imei || '—'}
                                 </span>
                                 <div className="flex shrink-0 items-center gap-0.5">
@@ -828,12 +882,13 @@ export default function Home() {
                                     onClick={() => {
                                       setForm({
                                         name: item.name,
+                                        storage: item.storage || '',
                                         price: item.price,
                                         imei: item.imei,
                                       });
                                       setEditingIndex(idx);
                                     }}
-                                    className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:h-9 sm:w-9"
                                     title="Modifier"
                                     aria-label={`Modifier ${item.name}`}
                                   >
@@ -845,11 +900,11 @@ export default function Home() {
                                       setItems((prev) => prev.filter((_, j) => j !== idx));
                                       if (editingIndex === idx) {
                                         setEditingIndex(null);
-                                        setForm({ name: '', price: '', imei: '' });
+                                        setForm({ name: '', storage: '', price: '', imei: '' });
                                       }
                                       setDone(null);
                                     }}
-                                    className="flex h-9 w-9 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700"
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700 sm:h-9 sm:w-9"
                                     title="Supprimer"
                                     aria-label={`Supprimer ${item.name}`}
                                   >
