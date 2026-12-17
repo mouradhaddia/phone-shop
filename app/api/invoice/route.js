@@ -34,22 +34,36 @@ function extractDriveFileId(urlOrId) {
 }
 
 const STORAGE_SUFFIX_RE = /\s+\((64\s*Go|128\s*Go|256\s*Go|512\s*Go|1\s*To|2\s*To)\)$/i;
+const QTY_SUFFIX_RE = /\s+\[x(\d+)\]$/i;
+
+function parseQty(value) {
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+}
 
 function normalizePhoneItem(phone) {
-  const rawName = String(phone?.name || '').trim();
-  const explicitStorage = String(phone?.storage || '').trim();
-  if (explicitStorage) {
-    return { ...phone, name: rawName, storage: explicitStorage };
+  let cleanName = String(phone?.name || '').trim();
+  let qty = phone?.qty !== undefined && phone?.qty !== null ? parseQty(phone.qty) : null;
+  let storage = String(phone?.storage || '').trim();
+
+  const qtyMatch = cleanName.match(QTY_SUFFIX_RE);
+  if (qtyMatch) {
+    if (qty === null) qty = parseQty(qtyMatch[1]);
+    cleanName = cleanName.replace(QTY_SUFFIX_RE, '').trim();
   }
-  const match = rawName.match(STORAGE_SUFFIX_RE);
-  if (match) {
-    return {
-      ...phone,
-      name: rawName.replace(STORAGE_SUFFIX_RE, '').trim(),
-      storage: match[1].replace(/\s+/g, ' '),
-    };
+
+  const storageMatch = cleanName.match(STORAGE_SUFFIX_RE);
+  if (storageMatch) {
+    if (!storage) storage = storageMatch[1].replace(/\s+/g, ' ');
+    cleanName = cleanName.replace(STORAGE_SUFFIX_RE, '').trim();
   }
-  return { ...phone, name: rawName, storage: '' };
+
+  return {
+    ...phone,
+    name: cleanName,
+    storage,
+    qty: qty ?? 1,
+  };
 }
 
 export async function GET(req) {
@@ -143,7 +157,10 @@ export async function POST(req) {
     );
   }
 
-  const total = items.reduce((sum, item) => sum + (Number(item?.price) || 0), 0);
+  const total = items.reduce(
+    (sum, item) => sum + (Number(item?.price) || 0) * parseQty(item?.qty),
+    0
+  );
 
   // Build clean invoice name and resolve same-day collision with _2, _3...
   let names = buildInvoiceNames(vendor, dateStr);
@@ -236,38 +253,63 @@ export async function POST(req) {
     }
     savedRecord = inserted;
 
-    const phoneRowsWithStorage = items.map((item) => ({
+    const phoneRowsFull = items.map((item) => ({
       invoice_id: inserted.id,
       brand: String(item?.brand || '').trim(),
       name: String(item?.name || '').trim(),
       storage: String(item?.storage || '').trim(),
+      qty: parseQty(item?.qty),
       price: Number(item?.price) || 0,
       imei: String(item?.imei || '').trim(),
     }));
 
     let { error: phonesError } = await supabase
       .from('phones')
-      .insert(phoneRowsWithStorage);
+      .insert(phoneRowsFull);
 
-    // Fallback if existing Supabase phones table doesn't have the storage column yet
+    // Fallback 1: storage column exists, qty column missing
     if (
       phonesError &&
-      /storage/i.test(phonesError.message || '') &&
+      /\bqty\b/i.test(phonesError.message || '') &&
+      /(column|schema cache)/i.test(phonesError.message || '')
+    ) {
+      const rowsWithoutQty = items.map((item) => {
+        const cleanName = String(item?.name || '').trim();
+        const qty = parseQty(item?.qty);
+        return {
+          invoice_id: inserted.id,
+          brand: String(item?.brand || '').trim(),
+          name: qty > 1 ? `${cleanName} [x${qty}]` : cleanName,
+          storage: String(item?.storage || '').trim(),
+          price: Number(item?.price) || 0,
+          imei: String(item?.imei || '').trim(),
+        };
+      });
+      const retry1 = await supabase.from('phones').insert(rowsWithoutQty);
+      phonesError = retry1.error;
+    }
+
+    // Fallback 2: neither storage nor qty columns exist yet in legacy Supabase table
+    if (
+      phonesError &&
+      /(storage|\bqty\b)/i.test(phonesError.message || '') &&
       /(column|schema cache)/i.test(phonesError.message || '')
     ) {
       const legacyPhoneRows = items.map((item) => {
         const cleanName = String(item?.name || '').trim();
         const cleanStorage = String(item?.storage || '').trim();
+        const qty = parseQty(item?.qty);
+        const withStorage = cleanStorage ? `${cleanName} (${cleanStorage})` : cleanName;
         return {
           invoice_id: inserted.id,
           brand: String(item?.brand || '').trim(),
-          name: cleanStorage ? `${cleanName} (${cleanStorage})` : cleanName,
+          name: qty > 1 ? `${withStorage} [x${qty}]` : withStorage,
           price: Number(item?.price) || 0,
           imei: String(item?.imei || '').trim(),
         };
       });
-      const retry = await supabase.from('phones').insert(legacyPhoneRows);
-      phonesError = retry.error;
+      const retry2 = await supabase.from('phones').insert(legacyPhoneRows);
+      phonesError = retry2.error;
     }
 
     if (phonesError) {
@@ -295,18 +337,23 @@ export async function POST(req) {
         sheetMeta?.data?.sheets?.[0]?.properties?.title || 'Sheet1';
 
       const timestamp = new Date().toISOString();
-      const rows = items.map((item) => [
-        timestamp,
-        names.baseFilename,
-        vendor,
-        item.brand || '',
-        item.name || '',
-        item.storage || '',
-        Number(item.price) || 0,
-        item.imei || '',
-        total,
-        pdfUrl || '',
-      ]);
+      const rows = items.map((item) => {
+        const qty = parseQty(item?.qty);
+        const unitPrice = Number(item?.price) || 0;
+        return [
+          timestamp,
+          names.baseFilename,
+          vendor,
+          item.brand || '',
+          item.name || '',
+          item.storage || '',
+          qty,
+          unitPrice * qty,
+          item.imei || '',
+          total,
+          pdfUrl || '',
+        ];
+      });
 
       await sheets.spreadsheets.values.append({
         spreadsheetId: process.env.SHEET_ID,

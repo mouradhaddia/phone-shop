@@ -28,6 +28,11 @@ import ArchiveView from './components/ArchiveView';
 
 const STORAGE_OPTIONS = ['64 Go', '128 Go', '256 Go', '512 Go', '1 To', '2 To'];
 
+const parseQty = (value) => {
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+};
+
 export default function Home() {
   const [pass, setPass] = useState('');
   const [open, setOpen] = useState(false);
@@ -36,7 +41,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState('invoice'); // 'invoice' | 'archive'
 
   const [vendor, setVendor] = useState('');
-  const [form, setForm] = useState({ name: '', storage: '', price: '', imei: '' });
+  const [form, setForm] = useState({ name: '', storage: '', price: '', qty: '1', imei: '' });
   const [items, setItems] = useState([]);
   const [editingIndex, setEditingIndex] = useState(null);
 
@@ -88,7 +93,12 @@ export default function Home() {
   );
 
   const total = useMemo(
-    () => items.reduce((s, x) => s + (+x.price || 0), 0),
+    () => items.reduce((s, x) => s + (+x.price || 0) * parseQty(x.qty), 0),
+    [items]
+  );
+
+  const totalUnits = useMemo(
+    () => items.reduce((s, x) => s + parseQty(x.qty), 0),
     [items]
   );
 
@@ -100,7 +110,7 @@ export default function Home() {
   const resetDraft = () => {
     setItems([]);
     setVendor('');
-    setForm({ name: '', storage: '', price: '', imei: '' });
+    setForm({ name: '', storage: '', price: '', qty: '1', imei: '' });
     setDetectedImeis([]);
     setEditingIndex(null);
     setDone(null);
@@ -164,6 +174,7 @@ export default function Home() {
       name: cleanName,
       storage: (form.storage || '').trim(),
       price: form.price,
+      qty: parseQty(form.qty),
       imei: form.imei.trim(),
       brand: brandOf(cleanName),
     };
@@ -172,7 +183,7 @@ export default function Home() {
     } else {
       setItems((prev) => prev.map((x, idx) => (idx === editingIndex ? item : x)));
     }
-    setForm({ name: '', storage: '', price: '', imei: '' });
+    setForm({ name: '', storage: '', price: '', qty: '1', imei: '' });
     setDetectedImeis([]);
     setEditingIndex(null);
     setDone(null);
@@ -261,7 +272,7 @@ export default function Home() {
     const autoTable = (await import('jspdf-autotable')).default;
     const doc = new jsPDF();
     const list = [...customItems].sort((a, b) => (a.brand || '').localeCompare(b.brand || ''));
-    const listTotal = list.reduce((s, x) => s + (+x.price || 0), 0);
+    const listTotal = list.reduce((s, x) => s + (+x.price || 0) * parseQty(x.qty), 0);
     const titleText = sanitizeForPdfText(customTitle || invoiceNames.title);
     const dateLine = sanitizeForPdfText(
       `Date : ${new Date().toLocaleString('fr-FR')}`
@@ -274,15 +285,20 @@ export default function Home() {
 
     autoTable(doc, {
       startY: 29,
-      head: [['Marque', 'Telephone', 'Stockage', 'Prix', 'IMEI']],
-      body: list.map((x) => [
-        sanitizeForPdfText(x.brand),
-        sanitizeForPdfText(x.name),
-        sanitizeForPdfText(x.storage || '-'),
-        String(x.price || '0'),
-        sanitizeForPdfText(x.imei || '-'),
-      ]),
-      foot: [['', '', 'Total', String(listTotal), '']],
+      head: [['Marque', 'Telephone', 'Stockage', 'QTE', 'Prix', 'IMEI']],
+      body: list.map((x) => {
+        const qty = parseQty(x.qty);
+        const lineTotal = (Number(x.price) || 0) * qty;
+        return [
+          sanitizeForPdfText(x.brand),
+          sanitizeForPdfText(x.name),
+          sanitizeForPdfText(x.storage || '-'),
+          String(qty),
+          String(lineTotal),
+          sanitizeForPdfText(x.imei || '-'),
+        ];
+      }),
+      foot: [['', '', '', 'Total', String(listTotal), '']],
     });
     return doc;
   };
@@ -295,11 +311,12 @@ export default function Home() {
       name: draftName,
       storage: (form.storage || '').trim(),
       price: form.price,
+      qty: parseQty(form.qty),
       imei: form.imei.trim(),
       brand: brandOf(draftName),
     };
     setItems([draftItem]);
-    setForm({ name: '', storage: '', price: '', imei: '' });
+    setForm({ name: '', storage: '', price: '', qty: '1', imei: '' });
     setDetectedImeis([]);
     setEditingIndex(null);
     return [draftItem];
@@ -619,7 +636,7 @@ export default function Home() {
                       type="button"
                       onClick={() => {
                         setEditingIndex(null);
-                        setForm({ name: '', storage: '', price: '', imei: '' });
+                        setForm({ name: '', storage: '', price: '', qty: '1', imei: '' });
                       }}
                       className="text-xs font-medium text-slate-500 hover:text-slate-900"
                     >
@@ -675,10 +692,11 @@ export default function Home() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
+                {/* Prix + QTE side-by-side */}
+                <div className="grid grid-cols-12 gap-2.5">
+                  <div className="col-span-7">
                     <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                      Prix
+                      Prix (unitaire)
                     </label>
                     <input
                       type="number"
@@ -691,38 +709,98 @@ export default function Home() {
                     />
                   </div>
 
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <label className="text-xs font-semibold text-slate-700">
-                        IMEI (optionnel)
-                      </label>
-                      {form.imei.trim() && (
-                        <span
-                          className={`text-[11px] font-medium tabular-nums ${
-                            /^\d{15}$/.test(form.imei.trim())
-                              ? isValidImeiLuhn(form.imei.trim())
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
-                              : 'text-slate-500'
-                          }`}
-                        >
-                          {/^\d{15}$/.test(form.imei.trim())
-                            ? isValidImeiLuhn(form.imei.trim())
-                              ? '15 chiffres · Luhn OK'
-                              : '15 chiffres · Vérifier'
-                            : `${form.imei.trim().replace(/\D/g, '').length}/15 chiffres`}
-                        </span>
-                      )}
+                  <div className="col-span-5">
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                      QTE
+                    </label>
+                    <div className="flex min-h-[44px] items-center overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            qty: String(Math.max(1, parseQty(prev.qty) - 1)),
+                          }))
+                        }
+                        className="flex h-[42px] w-9 shrink-0 items-center justify-center bg-slate-50 text-base font-semibold text-slate-700 hover:bg-slate-100"
+                        aria-label="Diminuer la quantité"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="1"
+                        step="1"
+                        value={form.qty}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === '' || /^\d+$/.test(v)) {
+                            setForm((prev) => ({ ...prev, qty: v }));
+                          }
+                        }}
+                        onBlur={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            qty: String(parseQty(prev.qty)),
+                          }))
+                        }
+                        className="font-mono-tabular h-[42px] min-w-0 flex-1 bg-white px-1 text-center text-sm font-semibold text-slate-900 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            qty: String(parseQty(prev.qty) + 1),
+                          }))
+                        }
+                        className="flex h-[42px] w-9 shrink-0 items-center justify-center bg-slate-50 text-base font-semibold text-slate-700 hover:bg-slate-100"
+                        aria-label="Augmenter la quantité"
+                      >
+                        +
+                      </button>
                     </div>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      placeholder="15 chiffres"
-                      value={form.imei}
-                      onChange={(e) => setForm((prev) => ({ ...prev, imei: e.target.value }))}
-                      className="font-mono-tabular min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                    />
                   </div>
+                </div>
+
+                {parseQty(form.qty) > 1 && Number(form.price) > 0 && (
+                  <p className="font-mono-tabular -mt-2 text-xs font-medium text-blue-700">
+                    Sous-total : {parseQty(form.qty)} × {Number(form.price).toLocaleString('fr-FR')} = {(parseQty(form.qty) * Number(form.price)).toLocaleString('fr-FR')}
+                  </p>
+                )}
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-700">
+                      IMEI (optionnel)
+                    </label>
+                    {form.imei.trim() && (
+                      <span
+                        className={`text-[11px] font-medium tabular-nums ${
+                          /^\d{15}$/.test(form.imei.trim())
+                            ? isValidImeiLuhn(form.imei.trim())
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {/^\d{15}$/.test(form.imei.trim())
+                          ? isValidImeiLuhn(form.imei.trim())
+                            ? '15 chiffres · Luhn OK'
+                            : '15 chiffres · Vérifier'
+                          : `${form.imei.trim().replace(/\D/g, '').length}/15 chiffres`}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="15 chiffres"
+                    value={form.imei}
+                    onChange={(e) => setForm((prev) => ({ ...prev, imei: e.target.value }))}
+                    className="font-mono-tabular min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  />
                 </div>
 
                 {detectedImeis.length > 1 && (
@@ -812,7 +890,7 @@ export default function Home() {
                       {vendor.trim() ? `Vendeur : ${vendor.trim()}` : 'Vendeur non renseigné'}
                       <span className="mx-1.5" aria-hidden="true">·</span>
                       <span className="tabular-nums">
-                        {items.length} appareil{items.length > 1 ? 's' : ''}
+                        {totalUnits} appareil{totalUnits > 1 ? 's' : ''}
                       </span>
                     </p>
                   </div>
@@ -824,97 +902,114 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* 4-Column Table: Nom | Stockage | Prix | IMEI */}
+                {/* 5-Column Table: Nom | Stockage | QTE | Prix | IMEI */}
                 <div className="w-full overflow-x-hidden">
                   <table className="w-full table-fixed border-collapse text-left">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 sm:text-xs">
-                        <th className="w-[32%] px-2.5 py-3 sm:px-4">Nom</th>
-                        <th className="w-[16%] px-1.5 py-3 sm:px-2.5">Stockage</th>
-                        <th className="w-[17%] px-1.5 py-3 text-right sm:px-2.5">Prix</th>
-                        <th className="w-[35%] px-2.5 py-3 sm:px-4">IMEI</th>
+                        <th className="w-[28%] px-2 py-3 sm:px-3.5">Nom</th>
+                        <th className="w-[15%] px-1 py-3 sm:px-2">Stockage</th>
+                        <th className="w-[10%] px-1 py-3 text-center sm:px-2">QTE</th>
+                        <th className="w-[17%] px-1 py-3 text-right sm:px-2">Prix</th>
+                        <th className="w-[30%] px-2 py-3 sm:px-3.5">IMEI</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
                       {items.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="px-4 py-10 text-center text-sm text-slate-500">
+                          <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
                             Aucun téléphone ajouté. Utilisez le catalogue ou le scanner caméra à gauche.
                           </td>
                         </tr>
                       ) : (
-                        items.map((item, idx) => (
-                          <tr
-                            key={`${item.name}-${idx}`}
-                            className={`transition-colors ${
-                              editingIndex === idx ? 'bg-blue-50/60' : 'hover:bg-slate-50/70'
-                            }`}
-                          >
-                            {/* Column 1: Nom */}
-                            <td className="px-2.5 py-3 align-middle sm:px-4">
-                              <div className="break-words font-medium leading-snug text-slate-900">
-                                {item.name}
-                              </div>
-                              <div className="mt-0.5 text-[11px] text-slate-500 sm:text-xs">{item.brand}</div>
-                            </td>
-
-                            {/* Column 2: Stockage */}
-                            <td className="font-mono-tabular whitespace-nowrap px-1.5 py-3 align-middle font-medium text-slate-700 sm:px-2.5">
-                              {item.storage || '—'}
-                            </td>
-
-                            {/* Column 3: Prix */}
-                            <td className="font-mono-tabular px-1.5 py-3 text-right align-middle font-semibold text-slate-900 sm:px-2.5">
-                              {item.price !== '' && item.price !== undefined
-                                ? Number(item.price).toLocaleString('fr-FR')
-                                : '0'}
-                            </td>
-
-                            {/* Column 4: IMEI + quick edit/delete */}
-                            <td className="px-2.5 py-3 align-middle sm:px-4">
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="font-mono-tabular min-w-0 flex-1 break-all text-[11px] text-slate-700 sm:text-xs">
-                                  {item.imei || '—'}
-                                </span>
-                                <div className="flex shrink-0 items-center gap-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setForm({
-                                        name: item.name,
-                                        storage: item.storage || '',
-                                        price: item.price,
-                                        imei: item.imei,
-                                      });
-                                      setEditingIndex(idx);
-                                    }}
-                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:h-9 sm:w-9"
-                                    title="Modifier"
-                                    aria-label={`Modifier ${item.name}`}
-                                  >
-                                    <Pencil className="h-3.5 w-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setItems((prev) => prev.filter((_, j) => j !== idx));
-                                      if (editingIndex === idx) {
-                                        setEditingIndex(null);
-                                        setForm({ name: '', storage: '', price: '', imei: '' });
-                                      }
-                                      setDone(null);
-                                    }}
-                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700 sm:h-9 sm:w-9"
-                                    title="Supprimer"
-                                    aria-label={`Supprimer ${item.name}`}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
+                        items.map((item, idx) => {
+                          const qty = parseQty(item.qty);
+                          const unitPrice = Number(item.price) || 0;
+                          const lineTotal = unitPrice * qty;
+                          return (
+                            <tr
+                              key={`${item.name}-${idx}`}
+                              className={`transition-colors ${
+                                editingIndex === idx ? 'bg-blue-50/60' : 'hover:bg-slate-50/70'
+                              }`}
+                            >
+                              {/* Column 1: Nom */}
+                              <td className="px-2 py-3 align-middle sm:px-3.5">
+                                <div className="break-words font-medium leading-snug text-slate-900">
+                                  {item.name}
                                 </div>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
+                                <div className="mt-0.5 text-[11px] text-slate-500 sm:text-xs">{item.brand}</div>
+                              </td>
+
+                              {/* Column 2: Stockage */}
+                              <td className="font-mono-tabular whitespace-nowrap px-1 py-3 align-middle font-medium text-slate-700 sm:px-2">
+                                {item.storage || '—'}
+                              </td>
+
+                              {/* Column 3: QTE */}
+                              <td className="font-mono-tabular px-1 py-3 text-center align-middle font-semibold text-slate-900 sm:px-2">
+                                {qty}
+                              </td>
+
+                              {/* Column 4: Prix (unitPrice * qty) */}
+                              <td className="font-mono-tabular px-1 py-3 text-right align-middle text-slate-900 sm:px-2">
+                                <div className="font-semibold">
+                                  {lineTotal.toLocaleString('fr-FR')}
+                                </div>
+                                {qty > 1 && unitPrice > 0 && (
+                                  <div className="text-[10px] text-slate-500">
+                                    {qty}×{unitPrice.toLocaleString('fr-FR')}
+                                  </div>
+                                )}
+                              </td>
+
+                              {/* Column 5: IMEI + quick edit/delete */}
+                              <td className="px-2 py-3 align-middle sm:px-3.5">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-mono-tabular min-w-0 flex-1 break-all text-[11px] text-slate-700 sm:text-xs">
+                                    {item.imei || '—'}
+                                  </span>
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setForm({
+                                          name: item.name,
+                                          storage: item.storage || '',
+                                          price: item.price,
+                                          qty: String(qty),
+                                          imei: item.imei,
+                                        });
+                                        setEditingIndex(idx);
+                                      }}
+                                      className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:h-8 sm:w-8"
+                                      title="Modifier"
+                                      aria-label={`Modifier ${item.name}`}
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setItems((prev) => prev.filter((_, j) => j !== idx));
+                                        if (editingIndex === idx) {
+                                          setEditingIndex(null);
+                                          setForm({ name: '', storage: '', price: '', qty: '1', imei: '' });
+                                        }
+                                        setDone(null);
+                                      }}
+                                      className="flex h-7 w-7 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700 sm:h-8 sm:w-8"
+                                      title="Supprimer"
+                                      aria-label={`Supprimer ${item.name}`}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -924,7 +1019,7 @@ export default function Home() {
                 <div className="border-t border-slate-200 bg-slate-50/80 p-4 sm:p-5">
                   <div className="mb-4 flex items-center justify-between text-sm">
                     <span className="font-medium text-slate-600">
-                      Total ({items.length} téléphone{items.length > 1 ? 's' : ''})
+                      Total ({totalUnits} téléphone{totalUnits > 1 ? 's' : ''})
                     </span>
                     <span className="font-mono-tabular text-base font-bold text-slate-900">
                       {total.toLocaleString('fr-FR')}
